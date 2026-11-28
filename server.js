@@ -697,6 +697,75 @@ async function getMagicEdenCollectionDetails(symbol) {
     collectionDetailsCache.set(key, { at:Date.now(), data:null }); return null;
   }
 }
+const dasCollectionAddressCache = new Map();
+const dasCollectionAddressPending = new Map();
+async function resolveDasCollectionAddress(symbol) {
+  const key = String(symbol || '').toLowerCase();
+  const cached = dasCollectionAddressCache.get(key);
+  if (cached && Date.now() - cached.at < (cached.address ? 6 * 60 * 60 * 1000 : 60 * 1000)) return cached;
+  if (dasCollectionAddressPending.has(key)) return dasCollectionAddressPending.get(key);
+  const pending = (async () => {
+    const details = await getMagicEdenCollectionDetails(symbol);
+    const candidateMints = new Set();
+    const paths = [
+      '/collections/' + encodeURIComponent(symbol) + '/listings',
+      '/collections/' + encodeURIComponent(symbol) + '/activities'
+    ];
+    for (const path of paths) {
+      try {
+        const payload = await magicEdenGet(path, { offset:0, limit:20 });
+        for (const row of findListingRows(payload)) {
+          const token = row.token || row.nft || row.item || row.asset || {};
+          const mint = pickText(row.tokenMint, row.token_mint, row.mint, row.mintAddress,
+            row.mint_address, row.tokenAddress, token.tokenMint, token.mint, token.mintAddress, token.id);
+          if (mint && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) candidateMints.add(mint);
+          if (candidateMints.size >= 6) break;
+        }
+      } catch (error) {
+        console.warn('Collection address sample lookup failed:', symbol, path.endsWith('/listings') ? 'listings' : 'activities', error.status || 'network');
+      }
+      if (candidateMints.size >= 6) break;
+    }
+
+    const discoveredAddresses = new Map();
+    for (const mint of [...candidateMints].slice(0, 6)) {
+      try {
+        const [tokenPayload, asset] = await Promise.all([
+          magicEdenGet('/tokens/' + encodeURIComponent(mint)).catch(() => null),
+          quicknodeRpc('getAsset', { id:mint, options:{ showCollectionMetadata:true } })
+        ]);
+        const token = tokenPayload?.token || tokenPayload?.nft || tokenPayload?.item || tokenPayload || {};
+        const tokenCollection = readMagicEdenCollection(token);
+        if (tokenCollection.collectionSymbol && tokenCollection.collectionSymbol.toLowerCase() !== key) continue;
+        const grouping = (asset?.grouping || []).find(item => item.group_key === 'collection');
+        const dasAddress = grouping?.group_value;
+        if (!dasAddress || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(dasAddress)) continue;
+        if (tokenCollection.collectionAddress && tokenCollection.collectionAddress !== dasAddress) {
+          console.warn('Collection address mismatch between Magic Eden and DAS:', symbol);
+          continue;
+        }
+        discoveredAddresses.set(dasAddress, (discoveredAddresses.get(dasAddress) || 0) + 1);
+        if (discoveredAddresses.size > 1) break;
+      } catch (error) {
+        console.warn('Collection address DAS sample failed:', symbol, error.status || 'network');
+      }
+    }
+    let address = null;
+    if (discoveredAddresses.size === 1) {
+      address = [...discoveredAddresses.keys()][0];
+    } else if (discoveredAddresses.size > 1) {
+      console.warn('Collection address resolver found conflicting DAS groups:', symbol);
+    } else if (details?.collectionAddress && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(details.collectionAddress)) {
+      address = details.collectionAddress;
+    }
+    const result = { address, source:address ? (discoveredAddresses.size ? 'Magic Eden token sample verified by QuickNode DAS' : 'Magic Eden collection directory') : null };
+    dasCollectionAddressCache.set(key, { ...result, at:Date.now() });
+    return result;
+  })().finally(() => dasCollectionAddressPending.delete(key));
+  dasCollectionAddressPending.set(key, pending);
+  return pending;
+}
+
 async function lookupCollectionFromMint(mint) {
   if (!mint) return null;
   const cached = collectionLookupCache.get(mint), cacheAge = cached?.data ? 6 * 60 * 60 * 1000 : 5 *  60 * 1000;
@@ -1430,21 +1499,21 @@ app.get('/api/market/collection/:symbol/trait-assets', async (req, res) => {
   }
   const requestedLimit = Number(req.query.limit) || 500;
   const limit = Math.min(1000, Math.max(1, Math.floor(requestedLimit)));
-  const cursor = typeof req.query.cursor === 'string' && req.query.cursor.length <= 2000 ? req.query.cursor : null;
+  const page = Math.min(100000, Math.max(1, Math.floor(Number(req.query.page) || 1)));
   try {
-    const details = await getMagicEdenCollectionDetails(symbol);
-    const collectionAddress = details?.collectionAddress;
+    const resolved = await resolveDasCollectionAddress(symbol);
+    const collectionAddress = resolved?.address;
     if (!collectionAddress || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(collectionAddress)) {
       return res.status(422).json({
-        success:false, error:'Could not resolve a verified on-chain collection address for this Magic Eden symbol. No asset scan was run.',
-        symbol
+        success:false,
+        error:'Could not safely resolve this collection’s on-chain address from Magic Eden token samples and QuickNode DAS. No full inventory scan was run.',
+        symbol, resolver:'Magic Eden listings/activities → token metadata → QuickNode DAS grouping'
       });
     }
     const params = {
-      groupKey:'collection', groupValue:collectionAddress, limit,
+      groupKey:'collection', groupValue:collectionAddress, limit, page,
       options:{ showCollectionMetadata:true, showUnverifiedCollections:false }
     };
-    if (cursor) params.cursor = cursor;
     const payload = await quicknodeRpc('getAssetsByGroup', params);
     const rows = Array.isArray(payload?.items) ? payload.items : [];
     const items = [];
@@ -1471,12 +1540,13 @@ app.get('/api/market/collection/:symbol/trait-assets', async (req, res) => {
         collectionAddress, source:'QuickNode Metaplex DAS'
       });
     }
+    const hasMore = rows.length === limit;
     res.set('Cache-Control','private, max-age=10');
     res.json({
-      success:true, symbol, collectionAddress, source:'QuickNode Metaplex DAS',
-      scanned:rows.length, matched:items.length, limit,
-      cursor:payload?.cursor || null, hasMore:Boolean(payload?.cursor), items,
-      note:'This is the indexed on-chain collection inventory, not just marketplace listings. Listed status is not inferred from absence in Magic Eden listing results. Burnt assets are excluded. Continue with the returned cursor to scan subsequent pages.'
+      success:true, symbol, collectionAddress, resolver:resolved.source,
+      source:'QuickNode Metaplex DAS', page, scanned:rows.length,
+      matched:items.length, limit, hasMore, nextPage:hasMore ? page + 1 : null, items,
+      note:'This is indexed on-chain collection inventory, not just marketplace listings. Listed status is not inferred from Magic Eden listing results. Burnt assets are excluded. Continue with the next page to scan the remaining indexed assets.'
     });
   } catch (error) {
     console.error('QuickNode full-collection trait scan failed:', symbol, error.status || 'network', error.message);
