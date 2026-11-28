@@ -227,7 +227,7 @@ async function loadTraitCollection(){
   $('traitNotice').classList.remove('hidden');
  }catch(error){
   traitCollectionSymbol='';traitGroupsData=[];traitSelection=new Map();$('traitGroups').innerHTML='';
-  $('traitStatus').textContent=error.message;$('applyTraitFilters').disabled=true;
+  $('traitStatus').textContent=error.message;
  }finally{updateTraitSelectionUi();}
 }
 function renderTraitListings(items){
