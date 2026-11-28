@@ -41,7 +41,8 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <div class="footer">Read-only public market data · Wallet connection only · No transaction signing or purchases · No synthetic sales or listing records</div>
 </main>
 <script>
-let traitFilterTimer=null, traitLoadRequest=0;\nlet selectedMinutes=15, allCollections=[], latestSales=[], latestSalesDiagnostics=null, marketRequest=false, marketRefreshQueued=false, marketLoaded=false, currentCollectionSymbol='', currentDetailTab='listings';
+let traitFilterTimer=null, traitLoadRequest=0;
+let selectedMinutes=15, allCollections=[], latestSales=[], latestSalesDiagnostics=null, marketRequest=false, marketRefreshQueued=false, marketLoaded=false, currentCollectionSymbol='', currentDetailTab='listings';
 const $=id=>document.getElementById(id);
 function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function short(v){if(!v)return '—';const s=String(v);return s.length>13?s.slice(0,5)+'…'+s.slice(-5):s}
