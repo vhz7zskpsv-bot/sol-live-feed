@@ -39,6 +39,9 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label for="traitNftQty">NFT quantity</label><input id="traitNftQty" type="number" min="1" step="1" value="1"></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Preview only. Frequency is a preferred setting, not an active polling loop. Actual bid execution requires supported Magic Eden instruction access and your explicit wallet approval.</div></div>
 <div id="traitResultsMeta" class="traitResultsMeta"></div>
 <div id="traitResults" class="listingGrid"><div class="empty">Trait matches will appear here.</div></div>
+<div class="traitActions" style="padding-top:12px"><button id="scanTraitAssets" class="traitApply" type="button" disabled>Scan Full Collection</button><span id="traitAssetStatus" class="traitResultsMeta">Full inventory scan includes listed and unlisted collection assets when indexed by DAS.</span></div>
+<div id="traitAssetResultsMeta" class="traitResultsMeta"></div>
+<div id="traitAssetResults" class="listingGrid"><div class="empty">Full collection trait matches will appear here.</div></div>
 </section>
 <section class="panel" style="margin-top:15px"><div class="sectionHead"><h2>New Solana Mints · Unverified Launches</h2><span id="launchStatus">Checking free Solana RPC…</span></div><div id="launchNotice" class="notice hidden"></div><div id="launchGrid" class="launchGrid"><div class="empty">Scanning recent Solana NFT program transactions…</div></div></section>
 <section id="detail" class="panel detail hidden"><div class="detailTop"><div class="avatar" id="detailAvatar">NFT</div><div><h2 id="detailName">Collection</h2><div class="muted" id="detailMeta"></div></div><div class="detailActions"><a id="magicLink" class="close" target="_blank" rel="noopener" style="text-decoration:none">Open Collection on Magic Eden ↗</a><button class="close" id="closeDetail">Close</button></div></div><div class="detailTabs"><button class="detailTab active" id="activeListingsTab">Active Listings</button><button class="detailTab" id="recentSalesTab">Recent Sales</button></div><div class="sectionHead"><h2 id="detailTabTitle">Active Listings</h2><span id="listingCount">Loading…</span></div><div id="listings" class="listingGrid"><div class="empty">Loading collection listings from API.SH…</div></div></section>
@@ -136,6 +139,7 @@ function renderCollections(){
 }
 
 let traitCollectionSymbol='', traitGroupsData=[], traitSelection=new Map(), traitRequestId=0;
+let traitAssetCursor=null, traitAssetMatches=[], traitAssetRequestId=0, traitAssetScanSymbol='';
 function parseMagicEdenSymbol(input){
  const raw=String(input||'').trim();if(!raw)return '';
  if(raw.startsWith('http://')||raw.startsWith('https://')){
@@ -210,6 +214,8 @@ function updateTraitSelectionUi(){
  $('traitSelectionCount').textContent=count+' selected values across '+groups.length+' trait types';
  $('applyTraitFilters')?.remove();
  $('clearTraitFilters').disabled=!count;
+ $('scanTraitAssets').disabled=!traitCollectionSymbol||!count;
+ if(!count){traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Select traits, then scan the full collection inventory.</div>';$('traitAssetStatus').textContent='Full inventory scan includes listed and unlisted collection assets when indexed by DAS.';}
 }
 function renderTraitGroups(){
  const root=$('traitGroups');
@@ -226,6 +232,7 @@ function renderTraitGroups(){
   if(!traitSelection.has(type))traitSelection.set(type,new Set());
   if(input.checked)traitSelection.get(type).add(value);else traitSelection.get(type).delete(value);
   updateTraitSelectionUi();
+  traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Trait selection changed. Scan the full collection again.</div>';$('scanTraitAssets').textContent='Scan Full Collection';
   scheduleTraitFilterSearch();
  }));
  updateTraitSelectionUi();
@@ -235,7 +242,7 @@ async function loadTraitCollection(){
  try{
   const symbol=parseMagicEdenSymbol($('traitCollectionUrl').value);
   $('traitStatus').textContent='Loading public trait attributes for '+symbol+'…';
-  $('traitGroups').innerHTML='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';
+  $('traitGroups').innerHTML='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';$('traitAssetResults').innerHTML='<div class="empty">Full collection trait matches will appear here.</div>';traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetStatus').textContent='Full inventory scan includes listed and unlisted collection assets when indexed by DAS.';
   $('traitResultsMeta').textContent='';$('traitNotice').classList.add('hidden');
   const response=await fetch('/api/market/collection/'+encodeURIComponent(symbol)+'/traits');
   const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not load collection traits');
@@ -279,6 +286,38 @@ async function applyTraitFilters(){
  }catch(error){if(request===traitRequestId){$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}}
  finally{if(request===traitRequestId)updateTraitSelectionUi();}
 }
+function renderTraitAssets(){
+ const grid=$('traitAssetResults');
+ grid.innerHTML=traitAssetMatches.length?traitAssetMatches.map(item=>{
+  const mint=item.mint||item.id||'',attrs=Array.isArray(item.attributes)?item.attributes.map(x=>(x.trait_type||x.traitType)+': '+(x.value??'')).join(' · '):'';
+  const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
+  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · bid not placed</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
+ }).join(''):'<div class="empty">No matching NFTs found in this DAS inventory page.</div>';
+}
+async function scanTraitAssets(){
+ const groups=selectedTraitGroups();if(!traitCollectionSymbol||!groups.length)return;
+ const request=++traitAssetRequestId,firstPage=traitAssetScanSymbol!==traitCollectionSymbol||traitAssetMatches.length===0;
+ if(firstPage){traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol=traitCollectionSymbol;}
+ const button=$('scanTraitAssets');button.disabled=true;button.textContent='Scanning…';
+ $('traitAssetStatus').textContent=firstPage?'Fetching first page of the full collection inventory…':'Fetching next inventory page…';
+ try{
+  const params=new URLSearchParams({attributes:JSON.stringify(groups),limit:'500'});
+  if(traitAssetCursor)params.set('cursor',traitAssetCursor);
+  const response=await fetch('/api/market/collection/'+encodeURIComponent(traitCollectionSymbol)+'/trait-assets?'+params.toString());
+  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Full collection inventory scan failed');
+  if(request!==traitAssetRequestId)return;
+  const seen=new Set(traitAssetMatches.map(x=>x.mint));
+  for(const item of (data.items||[])){if(item.mint&&!seen.has(item.mint)){seen.add(item.mint);traitAssetMatches.push(item);}}
+  traitAssetCursor=data.cursor||null;
+  renderTraitAssets();
+  $('traitAssetResultsMeta').textContent=traitAssetMatches.length+' matching NFTs found across scanned pages · '+Number(data.scanned||0)+' collection assets in this page';
+  $('traitAssetStatus').textContent=traitAssetCursor?'More collection inventory is available. Tap Load Next Page to continue.':'Reached the end of the indexed collection inventory.';
+  button.textContent=traitAssetCursor?'Load Next Page':'Scan Full Collection';
+ }catch(error){
+  if(request===traitAssetRequestId){$('traitAssetStatus').textContent=error.message;button.textContent=traitAssetMatches.length?'Retry Next Page':'Retry Full Scan';}
+ }finally{if(request===traitAssetRequestId)button.disabled=!selectedTraitGroups().length;}
+}
+$('scanTraitAssets').addEventListener('click',scanTraitAssets);
 function scheduleTraitFilterSearch(){
  if(traitFilterTimer)clearTimeout(traitFilterTimer);
  traitFilterTimer=setTimeout(()=>{if(selectedTraitGroups().length)applyTraitFilters();else{$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>'; }},350);
@@ -293,7 +332,7 @@ function updateTraitBidEstimate(){
 $('traitBidFrequency').addEventListener('change',updateTraitBidEstimate);
 updateTraitBidEstimate();
 function clearTraitFilters(){
- traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';updateTraitSelectionUi();
+ traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Select traits, then scan the full collection inventory.</div>';updateTraitSelectionUi();
 }
 const traitUrlInput=$('traitCollectionUrl');
 let traitAutoLoadTimer=null, traitLastRequestedValue='';
