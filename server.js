@@ -1399,6 +1399,94 @@ app.get('/api/market/collection/:symbol/trait-listings', async (req, res) => {
   }
 });
 
+app.get('/api/market/collection/:symbol/trait-assets', async (req, res) => {
+  const symbol = String(req.params.symbol || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(symbol)) {
+    return res.status(400).json({ success:false, error:'Invalid Magic Eden collection symbol' });
+  }
+  let groups;
+  try { groups = JSON.parse(String(req.query.attributes || '')); }
+  catch { return res.status(400).json({ success:false, error:'Trait filters must be valid JSON' }); }
+  if (!Array.isArray(groups) || !groups.length || groups.length > 12) {
+    return res.status(400).json({ success:false, error:'Select between 1 and 12 trait types' });
+  }
+  const normalized = [];
+  for (const group of groups) {
+    if (!Array.isArray(group) || !group.length || group.length > 30) {
+      return res.status(400).json({ success:false, error:'Each trait type must contain 1 to 30 selected values' });
+    }
+    const values = [];
+    let traitType = null;
+    for (const entry of group) {
+      const type = typeof entry?.traitType === 'string' ? entry.traitType.trim() : '';
+      const value = String(entry?.value ?? '').trim();
+      if (!type || !value || type.length > 120 || value.length > 200 || (traitType && traitType !== type)) {
+        return res.status(400).json({ success:false, error:'Invalid trait type or value' });
+      }
+      traitType = type;
+      values.push({ traitType:type, value });
+    }
+    normalized.push(values);
+  }
+  const requestedLimit = Number(req.query.limit) || 500;
+  const limit = Math.min(1000, Math.max(1, Math.floor(requestedLimit)));
+  const cursor = typeof req.query.cursor === 'string' && req.query.cursor.length <= 2000 ? req.query.cursor : null;
+  try {
+    const details = await getMagicEdenCollectionDetails(symbol);
+    const collectionAddress = details?.collectionAddress;
+    if (!collectionAddress || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(collectionAddress)) {
+      return res.status(422).json({
+        success:false, error:'Could not resolve a verified on-chain collection address for this Magic Eden symbol. No asset scan was run.',
+        symbol
+      });
+    }
+    const params = {
+      groupKey:'collection', groupValue:collectionAddress, limit,
+      options:{ showCollectionMetadata:true, showUnverifiedCollections:false }
+    };
+    if (cursor) params.cursor = cursor;
+    const payload = await quicknodeRpc('getAssetsByGroup', params);
+    const rows = Array.isArray(payload?.items) ? payload.items : [];
+    const items = [];
+    for (const entry of rows) {
+      const asset = entry?.asset && typeof entry.asset === 'object' ? entry.asset : entry;
+      if (!asset?.id || asset.burnt === true) continue;
+      const grouping = (asset.grouping || []).find(x => x.group_key === 'collection');
+      if (!grouping || grouping.group_value !== collectionAddress) continue;
+      const metadata = asset.content?.metadata || {};
+      const attributes = Array.isArray(metadata.attributes) ? metadata.attributes : [];
+      const matches = normalized.every(group => group.some(selected =>
+        attributes.some(attribute =>
+          String(attribute?.trait_type ?? attribute?.traitType ?? '').trim() === selected.traitType &&
+          String(attribute?.value ?? '').trim() === selected.value
+        )
+      ));
+      if (!matches) continue;
+      const file = (asset.content?.files || []).find(x => x.mime?.startsWith('image/')) || (asset.content?.files || [])[0];
+      items.push({
+        mint:asset.id, id:asset.id, name:metadata.name || 'Unnamed NFT',
+        image:file?.uri || asset.content?.links?.image || null,
+        attributes, interface:asset.interface || null,
+        compressed:Boolean(asset.compression?.compressed),
+        collectionAddress, source:'QuickNode Metaplex DAS'
+      });
+    }
+    res.set('Cache-Control','private, max-age=10');
+    res.json({
+      success:true, symbol, collectionAddress, source:'QuickNode Metaplex DAS',
+      scanned:rows.length, matched:items.length, limit,
+      cursor:payload?.cursor || null, hasMore:Boolean(payload?.cursor), items,
+      note:'This is the indexed on-chain collection inventory, not just marketplace listings. Listed status is not inferred from absence in Magic Eden listing results. Burnt assets are excluded. Continue with the returned cursor to scan subsequent pages.'
+    });
+  } catch (error) {
+    console.error('QuickNode full-collection trait scan failed:', symbol, error.status || 'network', error.message);
+    res.status(error.status || 502).json({
+      success:false, source:'QuickNode Metaplex DAS',
+      error:error.message || 'Full collection asset scan failed'
+    });
+  }
+});
+
 app.get('/api/market/collection/:symbol/activities', async (req, res) => {
   const symbol = String(req.params.symbol || '').trim();
   if (!symbol || symbol.length > 120) return res.status(400).json({ success:false, error:'Invalid Magic Eden collection symbol' });
