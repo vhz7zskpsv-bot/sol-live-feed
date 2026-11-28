@@ -150,12 +150,15 @@ function normalizeTraitGroups(payload){
  if(Array.isArray(payload))rows=payload;
  else if(payload&&typeof payload==='object'){
   // Magic Eden's collection attributes endpoint returns { results: [{ symbol, availableAttributes }] }.
-  const resultRows=Array.isArray(payload.results)?payload.results:[];
+  const resultRows=Array.isArray(payload.results)?payload.results:(payload.results&&typeof payload.results==='object'?[payload.results]:[]);
   const available=resultRows.flatMap(entry=>{
    const attrs=entry?.availableAttributes??entry?.available_attributes;
-   if(Array.isArray(attrs))return attrs;
-   if(attrs&&typeof attrs==='object')return Object.entries(attrs).map(([attribute,values])=>({attribute,values}));
-   return [];
+   if(!Array.isArray(attrs))return [];
+   // Magic Eden rows: { count, floor, attribute: { trait_type, value } }
+   return attrs.map(item=>{
+    const nested=item?.attribute&&typeof item.attribute==='object'?item.attribute:null;
+    return nested?{traitType:nested.trait_type??nested.traitType??nested.key,value:nested.value,count:item.count??item.total??0,floor:item.floor}:{...item};
+   });
   });
   if(available.length)rows=available;
   else{
