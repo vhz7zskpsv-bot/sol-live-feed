@@ -245,7 +245,7 @@ function renderTraitListings(items){
 }
 async function applyTraitFilters(){
  const groups=selectedTraitGroups();if(!traitCollectionSymbol||!groups.length)return;
- const request=++traitRequestId;$('applyTraitFilters').disabled=true;
+ const request=++traitRequestId;
  $('traitResults').innerHTML='<div class="empty">Checking matching active Magic Eden listings…</div>';
  $('traitResultsMeta').textContent='Searching '+traitCollectionSymbol+'…';
  try{
