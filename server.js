@@ -13,6 +13,7 @@ const BITQUERY_CLIENT_SECRET = process.env.BITQUERY_CLIENT_SECRET;
 const BITQUERY_TOKEN_URL = 'https://oauth2.bitquery.io/oauth2/token';
 const BITQUERY_GRAPHQL_URL = 'https://streaming.bitquery.io/graphql';
 const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
+const TENSOR_BOT_PRIVATE_KEY = process.env.TENSOR_BOT_PRIVATE_KEY;
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 let magicEdenQueue = Promise.resolve();
 let magicEdenLastRequestAt = 0;
@@ -1630,6 +1631,79 @@ app.get('/api/wallet/balance', async (req, res) => {
   } catch (error) {
     console.error('Wallet balance RPC failed:', error.status || 'network', error.message);
     res.status(error.status || 502).json({ success:false, error:'Wallet balance temporarily unavailable' });
+  }
+});
+
+
+function loadTensorBotKeypair() {
+  if (!TENSOR_BOT_PRIVATE_KEY) {
+    const error = new Error('TENSOR_BOT_PRIVATE_KEY is not configured');
+    error.code = 'BOT_KEY_MISSING';
+    throw error;
+  }
+  const raw = TENSOR_BOT_PRIVATE_KEY.trim();
+  let secret;
+  if (raw.startsWith('[')) {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.some(x => !Number.isInteger(x) || x < 0 || x > 255)) {
+      throw new Error('Bot key JSON must be a byte array');
+    }
+    secret = Uint8Array.from(parsed);
+  } else {
+    const bs58 = require('bs58');
+    secret = bs58.decode(raw);
+  }
+  const { Keypair } = require('@solana/web3.js');
+  return Keypair.fromSecretKey(secret);
+}
+
+// Validates the Railway-held key without returning or logging secret material.
+// This endpoint is read-only: it does not sign, submit, or cancel transactions.
+app.get('/api/bot/wallet-status', async (req, res) => {
+  try {
+    const keypair = loadTensorBotKeypair();
+    const publicKey = keypair.publicKey.toBase58();
+    let balanceSol = null;
+    let balanceSource = null;
+    try {
+      const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+      const response = await fetch(rpcUrl, {
+        method:'POST',
+        headers:{'content-type':'application/json','accept':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0',id:'bot-wallet-readiness',method:'getBalance',params:[publicKey,{commitment:'confirmed'}]}),
+        signal:AbortSignal.timeout(12000)
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok && !payload.error && Number.isFinite(payload.result?.value)) {
+        balanceSol = payload.result.value / 1e9;
+        balanceSource = QUICKNODE_RPC_URL ? 'configured RPC' : 'Solana public RPC';
+      }
+    } catch (_) {}
+    res.set('Cache-Control','no-store');
+    res.json({
+      success:true,
+      configured:true,
+      keyValid:true,
+      network:'mainnet-beta',
+      publicKey,
+      balanceSol,
+      balanceSource,
+      signingEnabled:false,
+      autoBidEnabled:false,
+      emergencyStop:true,
+      note:'Wallet key validated on the server. Auto-bidding remains disabled; no transaction has been signed or sent.'
+    });
+  } catch (error) {
+    res.set('Cache-Control','no-store');
+    res.status(200).json({
+      success:false,
+      configured:Boolean(TENSOR_BOT_PRIVATE_KEY),
+      keyValid:false,
+      signingEnabled:false,
+      autoBidEnabled:false,
+      emergencyStop:true,
+      error:error.code === 'BOT_KEY_MISSING' ? 'Bot wallet key is not configured' : 'Bot wallet key format is invalid or unsupported'
+    });
   }
 });
 
