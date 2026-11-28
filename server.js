@@ -1663,22 +1663,63 @@ app.get('/api/bot/wallet-status', async (req, res) => {
   try {
     const keypair = loadTensorBotKeypair();
     const publicKey = keypair.publicKey.toBase58();
-    let balanceSol = null;
-    let balanceSource = null;
-    try {
-      const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const rpcCall = async (method, params) => {
       const response = await fetch(rpcUrl, {
         method:'POST',
         headers:{'content-type':'application/json','accept':'application/json'},
-        body:JSON.stringify({jsonrpc:'2.0',id:'bot-wallet-readiness',method:'getBalance',params:[publicKey,{commitment:'confirmed'}]}),
+        body:JSON.stringify({jsonrpc:'2.0',id:'tensor-bot-status-'+method,method,params}),
         signal:AbortSignal.timeout(12000)
       });
       const payload = await response.json().catch(() => ({}));
-      if (response.ok && !payload.error && Number.isFinite(payload.result?.value)) {
-        balanceSol = payload.result.value / 1e9;
-        balanceSource = QUICKNODE_RPC_URL ? 'configured RPC' : 'Solana public RPC';
+      if (!response.ok || payload.error) throw new Error(payload.error?.message || 'Solana RPC request failed');
+      return payload.result;
+    };
+
+    let walletBalanceSol = null;
+    let walletBalanceLamports = null;
+    let balanceSource = QUICKNODE_RPC_URL ? 'configured RPC' : 'Solana public RPC';
+    try {
+      const walletBalance = await rpcCall('getBalance',[publicKey,{commitment:'confirmed'}]);
+      if (Number.isFinite(walletBalance?.value)) {
+        walletBalanceLamports = walletBalance.value;
+        walletBalanceSol = walletBalance.value / 1e9;
       }
     } catch (_) {}
+
+    const { PublicKey } = require('@solana/web3.js');
+    const escrowProgram = new PublicKey('TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN');
+    const [tswapPda] = PublicKey.findProgramAddressSync([], escrowProgram);
+    const [marginPda] = PublicKey.findProgramAddressSync([
+      Buffer.from('margin'),
+      tswapPda.toBuffer(),
+      keypair.publicKey.toBuffer(),
+      Buffer.from([0,0])
+    ], escrowProgram);
+
+    let escrowInitialized = false;
+    let escrowBalanceSol = null;
+    let escrowAvailableSol = null;
+    let escrowAddress = marginPda.toBase58();
+    try {
+      const [accountInfo, rentReserve] = await Promise.all([
+        rpcCall('getAccountInfo',[escrowAddress,{encoding:'base64',commitment:'confirmed'}]),
+        rpcCall('getMinimumBalanceForRentExemption',[143,{commitment:'confirmed'}])
+      ]);
+      const account = accountInfo?.value;
+      const accountDataLength = Array.isArray(account?.data) && account.data[0]
+        ? Buffer.from(account.data[0],'base64').length : 0;
+      escrowInitialized = Boolean(account && account.owner === escrowProgram.toBase58() && accountDataLength === 143);
+      if (escrowInitialized && Number.isFinite(account.lamports) && Number.isFinite(rentReserve)) {
+        const availableLamports = Math.max(0, account.lamports - rentReserve);
+        escrowBalanceSol = account.lamports / 1e9;
+        escrowAvailableSol = availableLamports / 1e9;
+      } else if (!account) {
+        escrowBalanceSol = 0;
+        escrowAvailableSol = 0;
+      }
+    } catch (_) {}
+
     res.set('Cache-Control','no-store');
     res.json({
       success:true,
@@ -1686,12 +1727,19 @@ app.get('/api/bot/wallet-status', async (req, res) => {
       keyValid:true,
       network:'mainnet-beta',
       publicKey,
-      balanceSol,
+      walletBalanceSol,
+      walletBalanceLamports,
       balanceSource,
+      escrowProgram:escrowProgram.toBase58(),
+      escrowAddress,
+      escrowInitialized,
+      escrowBalanceSol,
+      escrowAvailableSol,
+      escrowBalanceIncludesRentReserve:true,
       signingEnabled:false,
       autoBidEnabled:false,
       emergencyStop:true,
-      note:'Wallet key validated on the server. Auto-bidding remains disabled; no transaction has been signed or sent.'
+      note:'Read-only readiness check. Fee-wallet SOL and Tensor Shared Escrow are reported separately. No transaction has been signed or sent.'
     });
   } catch (error) {
     res.set('Cache-Control','no-store');
