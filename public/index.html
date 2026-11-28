@@ -139,7 +139,7 @@ function renderCollections(){
 }
 
 let traitCollectionSymbol='', traitGroupsData=[], traitSelection=new Map(), traitRequestId=0;
-let traitAssetCursor=null, traitAssetMatches=[], traitAssetRequestId=0, traitAssetScanSymbol='';
+let traitAssetPage=1, traitAssetHasMore=false, traitAssetMatches=[], traitAssetRequestId=0, traitAssetScanSymbol='';
 function parseMagicEdenSymbol(input){
  const raw=String(input||'').trim();if(!raw)return '';
  if(raw.startsWith('http://')||raw.startsWith('https://')){
@@ -215,7 +215,7 @@ function updateTraitSelectionUi(){
  $('applyTraitFilters')?.remove();
  $('clearTraitFilters').disabled=!count;
  $('scanTraitAssets').disabled=!traitCollectionSymbol||!count;
- if(!count){traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Select traits, then scan the full collection inventory.</div>';$('traitAssetStatus').textContent='Full inventory scan includes listed and unlisted collection assets when indexed by DAS.';}
+ if(!count){traitAssetPage=1;traitAssetHasMore=false;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Select traits, then scan the full collection inventory.</div>';$('traitAssetStatus').textContent='Full inventory scan includes listed and unlisted collection assets when indexed by DAS.';}
 }
 function renderTraitGroups(){
  const root=$('traitGroups');
@@ -232,7 +232,7 @@ function renderTraitGroups(){
   if(!traitSelection.has(type))traitSelection.set(type,new Set());
   if(input.checked)traitSelection.get(type).add(value);else traitSelection.get(type).delete(value);
   updateTraitSelectionUi();
-  traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Trait selection changed. Scan the full collection again.</div>';$('scanTraitAssets').textContent='Scan Full Collection';
+  traitAssetPage=1;traitAssetHasMore=false;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Trait selection changed. Scan the full collection again.</div>';$('scanTraitAssets').textContent='Scan Full Collection';
   scheduleTraitFilterSearch();
  }));
  updateTraitSelectionUi();
@@ -242,7 +242,7 @@ async function loadTraitCollection(){
  try{
   const symbol=parseMagicEdenSymbol($('traitCollectionUrl').value);
   $('traitStatus').textContent='Loading public trait attributes for '+symbol+'…';
-  $('traitGroups').innerHTML='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';$('traitAssetResults').innerHTML='<div class="empty">Full collection trait matches will appear here.</div>';traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetStatus').textContent='Full inventory scan includes listed and unlisted collection assets when indexed by DAS.';
+  $('traitGroups').innerHTML='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';$('traitAssetResults').innerHTML='<div class="empty">Full collection trait matches will appear here.</div>';traitAssetPage=1;traitAssetHasMore=false;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetStatus').textContent='Full inventory scan includes listed and unlisted collection assets when indexed by DAS.';
   $('traitResultsMeta').textContent='';$('traitNotice').classList.add('hidden');
   const response=await fetch('/api/market/collection/'+encodeURIComponent(symbol)+'/traits');
   const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not load collection traits');
@@ -297,22 +297,21 @@ function renderTraitAssets(){
 async function scanTraitAssets(){
  const groups=selectedTraitGroups();if(!traitCollectionSymbol||!groups.length)return;
  const request=++traitAssetRequestId,firstPage=traitAssetScanSymbol!==traitCollectionSymbol||traitAssetMatches.length===0;
- if(firstPage){traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol=traitCollectionSymbol;}
+ if(firstPage){traitAssetPage=1;traitAssetHasMore=false;traitAssetMatches=[];traitAssetScanSymbol=traitCollectionSymbol;}
  const button=$('scanTraitAssets');button.disabled=true;button.textContent='Scanning…';
  $('traitAssetStatus').textContent=firstPage?'Fetching first page of the full collection inventory…':'Fetching next inventory page…';
  try{
-  const params=new URLSearchParams({attributes:JSON.stringify(groups),limit:'500'});
-  if(traitAssetCursor)params.set('cursor',traitAssetCursor);
+  const params=new URLSearchParams({attributes:JSON.stringify(groups),limit:'500',page:String(traitAssetPage)});
   const response=await fetch('/api/market/collection/'+encodeURIComponent(traitCollectionSymbol)+'/trait-assets?'+params.toString());
   const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Full collection inventory scan failed');
   if(request!==traitAssetRequestId)return;
   const seen=new Set(traitAssetMatches.map(x=>x.mint));
   for(const item of (data.items||[])){if(item.mint&&!seen.has(item.mint)){seen.add(item.mint);traitAssetMatches.push(item);}}
-  traitAssetCursor=data.cursor||null;
+  traitAssetHasMore=Boolean(data.hasMore);traitAssetPage=data.nextPage||traitAssetPage;
   renderTraitAssets();
   $('traitAssetResultsMeta').textContent=traitAssetMatches.length+' matching NFTs found across scanned pages · '+Number(data.scanned||0)+' collection assets in this page';
-  $('traitAssetStatus').textContent=traitAssetCursor?'More collection inventory is available. Tap Load Next Page to continue.':'Reached the end of the indexed collection inventory.';
-  button.textContent=traitAssetCursor?'Load Next Page':'Scan Full Collection';
+  $('traitAssetStatus').textContent=traitAssetHasMore?'More collection inventory is available. Tap Load Next Page to continue.':'Reached the end of the indexed collection inventory.';
+  button.textContent=traitAssetHasMore?'Load Next Page':'Scan Full Collection';
  }catch(error){
   if(request===traitAssetRequestId){$('traitAssetStatus').textContent=error.message;button.textContent=traitAssetMatches.length?'Retry Next Page':'Retry Full Scan';}
  }finally{if(request===traitAssetRequestId)button.disabled=!selectedTraitGroups().length;}
@@ -332,7 +331,7 @@ function updateTraitBidEstimate(){
 $('traitBidFrequency').addEventListener('change',updateTraitBidEstimate);
 updateTraitBidEstimate();
 function clearTraitFilters(){
- traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';traitAssetCursor=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Select traits, then scan the full collection inventory.</div>';updateTraitSelectionUi();
+ traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';traitAssetPage=null;traitAssetMatches=[];traitAssetScanSymbol='';$('traitAssetResultsMeta').textContent='';$('traitAssetResults').innerHTML='<div class="empty">Select traits, then scan the full collection inventory.</div>';updateTraitSelectionUi();
 }
 const traitUrlInput=$('traitCollectionUrl');
 let traitAutoLoadTimer=null, traitLastRequestedValue='';
