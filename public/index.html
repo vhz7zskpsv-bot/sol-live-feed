@@ -28,7 +28,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <section class="panel" style="margin-top:15px"><div class="sectionHead"><h2>Bid Arbitrage · Individual NFT Offers</h2><span id="arbStatus">Starting scanner…</span></div><div id="arbNotice" class="notice">Read-only scanner. It checks current individual NFT listings against offers received for that exact NFT. Estimated gross spread excludes fees and royalties.</div><div id="arbGrid" class="listingGrid"><div class="empty">Waiting for Magic Eden listing activity to rotate through the collection directory…</div></div></section>
 <section class="panel traitPanel" id="traitSelector">
 <div class="sectionHead"><h2>Trait Selector · Magic Eden</h2><span>Free public data · Read only</span></div>
-<div class="traitTools"><input id="traitCollectionUrl" class="traitUrl" type="url" placeholder="Paste Magic Eden collection link"></div>
+<div class="traitTools"><input id="traitCollectionUrl" class="traitUrl" type="url" placeholder="Paste Magic Eden collection link"><button id="loadTraitCollection" class="traitClear" type="button">Load Traits</button></div>
 <div id="traitStatus" class="traitStatus" role="status" aria-live="polite">Paste a Magic Eden collection URL. Traits load automatically.</div>
 <div id="traitGroups" class="traitGroups"></div>
 <div class="traitActions"><button id="clearTraitFilters" class="traitClear" type="button" disabled>Clear traits</button><span id="traitSelectionCount" class="traitResultsMeta">No traits selected</span></div>
@@ -148,10 +148,21 @@ function normalizeTraitGroups(payload){
  let rows=[];
  if(Array.isArray(payload))rows=payload;
  else if(payload&&typeof payload==='object'){
-  const nested=payload.attributes??payload.traits??payload.traitTypes??payload.trait_types??payload.data?.attributes??payload.data?.traits??payload.data?.traitTypes??payload.data??payload.results;
-  if(Array.isArray(nested))rows=nested;
-  else if(nested&&typeof nested==='object'){
-   rows=Object.entries(nested).filter(([key])=>!metadataKeys.has(String(key).toLowerCase().replace(/[^a-z0-9_]/g,''))).map(([attribute,values])=>({attribute,values}));
+  // Magic Eden's collection attributes endpoint returns { results: [{ symbol, availableAttributes }] }.
+  const resultRows=Array.isArray(payload.results)?payload.results:[];
+  const available=resultRows.flatMap(entry=>{
+   const attrs=entry?.availableAttributes??entry?.available_attributes;
+   if(Array.isArray(attrs))return attrs;
+   if(attrs&&typeof attrs==='object')return Object.entries(attrs).map(([attribute,values])=>({attribute,values}));
+   return [];
+  });
+  if(available.length)rows=available;
+  else{
+   const nested=payload.attributes??payload.traits??payload.traitTypes??payload.trait_types??payload.data?.attributes??payload.data?.traits??payload.data?.traitTypes??payload.data??payload.results;
+   if(Array.isArray(nested))rows=nested;
+   else if(nested&&typeof nested==='object'){
+    rows=Object.entries(nested).filter(([key])=>!metadataKeys.has(String(key).toLowerCase().replace(/[^a-z0-9_]/g,''))).map(([attribute,values])=>({attribute,values}));
+   }
   }
  }
  if(!Array.isArray(rows))return [];
@@ -268,9 +279,25 @@ function clearTraitFilters(){
  traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';updateTraitSelectionUi();
 }
 const traitUrlInput=$('traitCollectionUrl');
-traitUrlInput.addEventListener('paste',()=>setTimeout(()=>{if(traitUrlInput.value.trim())loadTraitCollection();},0));
-traitUrlInput.addEventListener('change',()=>{if(traitUrlInput.value.trim())loadTraitCollection();});
-traitUrlInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();loadTraitCollection();}});
+let traitAutoLoadTimer=null, traitLastRequestedValue='';
+function queueTraitAutoLoad(){
+ if(traitAutoLoadTimer)clearTimeout(traitAutoLoadTimer);
+ traitAutoLoadTimer=setTimeout(()=>{
+  const value=traitUrlInput.value.trim();
+  if(!value||value===traitLastRequestedValue)return;
+  try{parseMagicEdenSymbol(value);}catch(error){return;}
+  traitLastRequestedValue=value;
+  loadTraitCollection();
+ },500);
+}
+traitUrlInput.addEventListener('input',queueTraitAutoLoad);
+traitUrlInput.addEventListener('paste',()=>setTimeout(queueTraitAutoLoad,0));
+traitUrlInput.addEventListener('change',()=>{
+ const value=traitUrlInput.value.trim();
+ if(value){traitLastRequestedValue=value;loadTraitCollection();}
+});
+traitUrlInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();const value=traitUrlInput.value.trim();traitLastRequestedValue=value;loadTraitCollection();}});
+$('loadTraitCollection').addEventListener('click',()=>{traitLastRequestedValue=traitUrlInput.value.trim();loadTraitCollection();});
 $('clearTraitFilters').addEventListener('click',clearTraitFilters);
 
 function renderLaunches(data){
