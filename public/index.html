@@ -144,17 +144,29 @@ function parseMagicEdenSymbol(input){
  return raw;
 }
 function normalizeTraitGroups(payload){
- let rows=Array.isArray(payload)?payload:(payload?.attributes||payload?.traits||payload?.data||payload?.results||[]);
- if(!Array.isArray(rows)&&rows&&typeof rows==='object')rows=Object.entries(rows).map(([attribute,values])=>({attribute,values}));
+ const metadataKeys=new Set(['symbol','name','description','image','imageurl','image_uri','banner','website','twitter','discord','externalurl','external_url','collection','collectionname','collection_name','slug','id','address','owner','creators','properties','propertycategory','supply','floorprice','floor_price','listedcount','listed_count']);
+ let rows=[];
+ if(Array.isArray(payload))rows=payload;
+ else if(payload&&typeof payload==='object'){
+  const nested=payload.attributes??payload.traits??payload.data?.attributes??payload.data?.traits??payload.data??payload.results;
+  if(Array.isArray(nested))rows=nested;
+  else if(nested&&typeof nested==='object'){
+   rows=Object.entries(nested)
+    .filter(([key])=>!metadataKeys.has(String(key).toLowerCase().replace(/[^a-z0-9_]/g,'')))
+    .map(([attribute,values])=>({attribute,values}));
+  }
+ }
  if(!Array.isArray(rows))return [];
  return rows.map(row=>{
-  const type=String(row?.attribute??row?.traitType??row?.trait_type??row?.name??row?.key??'').trim();
-  let values=row?.values??row?.valueCounts??row?.options??row?.traits??[];
+  if(!row||typeof row!=='object')return null;
+  const type=String(row.attribute??row.traitType??row.trait_type??row.key??'').trim();
+  let values=row.values??row.valueCounts??row.options??row.traits??row.value_count;
   if(!Array.isArray(values)&&values&&typeof values==='object')values=Object.entries(values).map(([value,count])=>({value,count}));
   if(!Array.isArray(values)&&values!==undefined&&values!==null)values=[values];
   const normalized=(Array.isArray(values)?values:[]).map(v=>{
    const value=String(v&&typeof v==='object'?(v.value??v.name??v.traitValue??v.trait_value??''):v??'').trim();
-   const count=v&&typeof v==='object'?Number(v.count??v.total??v.rarityCount??0):0;
+   const rawCount=v&&typeof v==='object'?(v.count??v.total??v.rarityCount??0):0;
+   const count=Number(rawCount);
    return value?{value,count:Number.isFinite(count)?count:0}:null;
   }).filter(Boolean);
   return type&&normalized.length?{type,values:normalized}:null;
