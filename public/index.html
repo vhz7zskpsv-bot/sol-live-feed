@@ -21,7 +21,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 
 .traitBidSettings{margin:0 14px 14px;padding:14px;border:1px solid #25445f;border-radius:12px;background:linear-gradient(145deg,#0d1b2b,#0a1421)}.traitBidSettings h3{font-size:13px;margin:0 0 5px;color:#dff8ff}.traitBidSettings .bidHelp{font-size:10px;color:var(--muted);line-height:1.5;margin-bottom:12px}.bidFields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.bidField label{display:block;font-size:10px;color:#9bb1cb;margin-bottom:6px}.bidField input,.bidField select{width:100%;min-width:0;background:#08111d;border:1px solid #29425d;color:var(--text);padding:10px;border-radius:8px;outline:none}.bidExposure{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid #20334d;font-size:11px;color:#9bb1cb}.bidExposure strong{color:var(--cyan);font-size:13px}.bidReadOnly{margin-top:10px;font-size:10px;color:#d8bd84;line-height:1.5}@media(max-width:700px){.traitBidSettings{margin:0 9px 10px}.bidFields{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body><main>
-<header class="header"><div class="brand"><div class="logo">✦</div><div><h1>Solana NFT Market Pulse</h1><div class="sub">Live collections ranked by real marketplace sales</div></div></div><div class="headerRight"><span class="pill"><i class="liveDot"></i>READ ONLY · LIVE DATA</span><div class="walletBox"><div class="walletActions"><button class="walletBtn phantomBtn" id="connectPhantom" type="button">Connect Phantom</button><button class="walletBtn solflareBtn" id="connectSolflare" type="button">Connect Solflare</button></div><div class="walletConnected" id="walletConnected" hidden><div class="walletIdentity"><span class="walletDot"></span><span id="walletName">Wallet</span><strong id="walletAddress">—</strong></div><div class="walletBalance"><span id="walletBalance">Balance loading…</span><button class="walletDisconnect" id="disconnectWallet" type="button">Disconnect</button></div></div><div class="walletStatus" id="walletStatus" role="status" aria-live="polite">Connect a wallet to view its public address and SOL balance. No transactions.</div></div></div></header>
+<header class="header"><div class="brand"><div class="logo">✦</div><div><h1>Solana NFT Market Pulse</h1><div class="sub">Live collections ranked by real marketplace sales</div></div></div><div class="headerRight"><span class="pill"><i class="liveDot"></i>READ ONLY · LIVE DATA</span><div class="walletBox"><div class="walletActions"><button class="walletBtn phantomBtn" id="connectPhantom" type="button">Connect Phantom</button><button class="walletBtn solflareBtn" id="connectSolflare" type="button">Connect Solflare</button></div><div class="walletConnected" id="walletConnected" hidden><div class="walletIdentity"><span class="walletDot"></span><span id="walletName">Wallet</span><strong id="walletAddress">—</strong></div><div class="walletBalance"><span id="walletBalance">Balance loading…</span><button class="walletDisconnect" id="disconnectWallet" type="button">Disconnect</button></div></div><div class="walletStatus" id="walletStatus" role="status" aria-live="polite">Connect a wallet to view its public address and SOL balance. No transactions.</div><div id="botWalletStatus" style="max-width:390px;color:#8fcde0;font-size:10px;text-align:right;line-height:1.6;margin-top:3px">Bot fee wallet and Tensor Shared Escrow: checking…</div></div></div></header>
 <section class="stats"><div class="stat"><div class="statLabel">Active collections</div><div class="statValue" id="activeCount">—</div><div class="statHint">Collections with verified collection identity</div></div><div class="stat"><div class="statLabel">Recent sales</div><div class="statValue" id="salesCount">—</div><div class="statHint">Decoded Magic Eden trades</div></div><div class="stat"><div class="statLabel">SOL volume</div><div class="statValue" id="volumeSol">—</div><div class="statHint">SOL-denominated sale amounts only</div></div><div class="stat"><div class="statLabel">Data sources</div><div class="statValue" style="font-size:17px">3 APIs</div><div class="statHint">Magic Eden + Solana RPC + QuickNode DAS</div></div></section>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
 <div class="layout"><section class="panel"><div class="sectionHead"><h2>Collections</h2><span id="collectionCount">Loading…</span></div><div id="collections" class="collectionGrid"><div class="empty">Fetching live collection activity…</div></div><div id="allNotice" class="notice hidden"></div></section>
@@ -81,6 +81,25 @@ async function refreshWalletBalance(address){
   }catch(error){
     target.textContent='SOL balance unavailable';
     setWalletStatus('Wallet connected · Balance service temporarily unavailable. Your wallet is still connected.');
+  }
+}
+async function refreshBotWalletStatus(){
+  const target=$('botWalletStatus');
+  if(!target)return;
+  try{
+    const response=await fetch('/api/bot/wallet-status',{headers:{'accept':'application/json','cache-control':'no-cache'}});
+    const data=await response.json();
+    if(!response.ok||!data.success||!data.keyValid){
+      target.textContent=data.error||'Bot wallet key is not configured or invalid · Auto-bid OFF';
+      return;
+    }
+    const feeBalance=Number.isFinite(data.walletBalanceSol)?data.walletBalanceSol.toFixed(4)+' SOL':'unavailable';
+    const escrowBalance=Number.isFinite(data.escrowAvailableSol)?data.escrowAvailableSol.toFixed(4)+' SOL':'unavailable';
+    const escrowState=data.escrowInitialized?'ready':'not initialized';
+    target.textContent='Bot fee wallet '+short(data.publicKey)+' · '+feeBalance+' | Tensor Shared Escrow '+escrowBalance+' · '+escrowState+' | AUTO-BID OFF';
+    target.title='Escrow address: '+data.escrowAddress+' · Displayed escrow available balance excludes the rent-exempt reserve.';
+  }catch(error){
+    target.textContent='Bot wallet / Tensor escrow status temporarily unavailable · AUTO-BID OFF';
   }
 }
 async function connectWallet(name){
@@ -480,8 +499,9 @@ async function openCollection(collectionId){
 
 $('activeListingsTab').addEventListener('click',()=>setDetailTab('listings'));$('recentSalesTab').addEventListener('click',()=>setDetailTab('sales'));$('search').addEventListener('input',renderCollections);$('refresh').addEventListener('click',loadMarket);$('closeDetail').addEventListener('click',()=>$('detail').classList.add('hidden'));
 document.querySelectorAll('[data-min]').forEach(btn=>btn.addEventListener('click',()=>{selectedMinutes=Number(btn.dataset.min);document.querySelectorAll('[data-min]').forEach(x=>x.classList.toggle('active',x===btn));loadMarket()}));
-loadMarket();loadLaunches();loadArbitrage();
+loadMarket();loadLaunches();loadArbitrage();refreshBotWalletStatus();
 setInterval(()=>{if(!document.hidden)loadMarket({silent:true});},15000);
 setInterval(()=>{if(!document.hidden)loadLaunches();},60000);
 setInterval(()=>{if(!document.hidden)loadArbitrage();},30000);
+setInterval(()=>{if(!document.hidden)refreshBotWalletStatus();},15000);
 </script></body></html>
