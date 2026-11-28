@@ -28,10 +28,10 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <section class="panel" style="margin-top:15px"><div class="sectionHead"><h2>Bid Arbitrage · Individual NFT Offers</h2><span id="arbStatus">Starting scanner…</span></div><div id="arbNotice" class="notice">Read-only scanner. It checks current individual NFT listings against offers received for that exact NFT. Estimated gross spread excludes fees and royalties.</div><div id="arbGrid" class="listingGrid"><div class="empty">Waiting for Magic Eden listing activity to rotate through the collection directory…</div></div></section>
 <section class="panel traitPanel" id="traitSelector">
 <div class="sectionHead"><h2>Trait Selector · Magic Eden</h2><span>Free public data · Read only</span></div>
-<div class="traitTools"><input id="traitCollectionUrl" class="traitUrl" type="url" placeholder="Paste Magic Eden collection link"><button id="loadTraitCollection" class="traitLoad" type="button">Load traits</button></div>
-<div id="traitStatus" class="traitStatus" role="status" aria-live="polite">Paste a Magic Eden collection URL, then choose one or more trait values.</div>
+<div class="traitTools"><input id="traitCollectionUrl" class="traitUrl" type="url" placeholder="Paste Magic Eden collection link"></div>
+<div id="traitStatus" class="traitStatus" role="status" aria-live="polite">Paste a Magic Eden collection URL. Traits load automatically.</div>
 <div id="traitGroups" class="traitGroups"></div>
-<div class="traitActions"><button id="applyTraitFilters" class="traitApply" type="button" disabled>Find matching listings</button><button id="clearTraitFilters" class="traitClear" type="button" disabled>Clear traits</button><span id="traitSelectionCount" class="traitResultsMeta">No traits selected</span></div>
+<div class="traitActions"><button id="clearTraitFilters" class="traitClear" type="button" disabled>Clear traits</button><span id="traitSelectionCount" class="traitResultsMeta">No traits selected</span></div>
 <div id="traitNotice" class="traitNotice hidden">Only currently active Magic Eden listings can be checked here. Unlisted NFTs are not included. This feature does not place bids or sign wallet transactions.</div>
 <div id="traitResultsMeta" class="traitResultsMeta"></div>
 <div id="traitResults" class="listingGrid"><div class="empty">Trait matches will appear here.</div></div>
@@ -41,7 +41,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <div class="footer">Read-only public market data · Wallet connection only · No transaction signing or purchases · No synthetic sales or listing records</div>
 </main>
 <script>
-let selectedMinutes=15, allCollections=[], latestSales=[], latestSalesDiagnostics=null, marketRequest=false, marketRefreshQueued=false, marketLoaded=false, currentCollectionSymbol='', currentDetailTab='listings';
+let traitFilterTimer=null, traitLoadRequest=0;\nlet selectedMinutes=15, allCollections=[], latestSales=[], latestSalesDiagnostics=null, marketRequest=false, marketRefreshQueued=false, marketLoaded=false, currentCollectionSymbol='', currentDetailTab='listings';
 const $=id=>document.getElementById(id);
 function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function short(v){if(!v)return '—';const s=String(v);return s.length>13?s.slice(0,5)+'…'+s.slice(-5):s}
@@ -148,24 +148,35 @@ function normalizeTraitGroups(payload){
  let rows=[];
  if(Array.isArray(payload))rows=payload;
  else if(payload&&typeof payload==='object'){
-  const nested=payload.attributes??payload.traits??payload.data?.attributes??payload.data?.traits??payload.data??payload.results;
+  const nested=payload.attributes??payload.traits??payload.traitTypes??payload.trait_types??payload.data?.attributes??payload.data?.traits??payload.data?.traitTypes??payload.data??payload.results;
   if(Array.isArray(nested))rows=nested;
   else if(nested&&typeof nested==='object'){
-   rows=Object.entries(nested)
-    .filter(([key])=>!metadataKeys.has(String(key).toLowerCase().replace(/[^a-z0-9_]/g,'')))
-    .map(([attribute,values])=>({attribute,values}));
+   rows=Object.entries(nested).filter(([key])=>!metadataKeys.has(String(key).toLowerCase().replace(/[^a-z0-9_]/g,''))).map(([attribute,values])=>({attribute,values}));
   }
  }
  if(!Array.isArray(rows))return [];
+ // Some responses are flattened: one row per trait value. Group those rows by trait type.
+ const flat=rows.filter(row=>row&&typeof row==='object'&&(row.trait_type||row.traitType||row.attribute)&&row.value!==undefined&&!Array.isArray(row.values));
+ if(flat.length===rows.length&&flat.length){
+  const grouped=new Map();
+  for(const row of flat){
+   const type=String(row.trait_type??row.traitType??row.attribute??'').trim();
+   const value=String(row.value??'').trim();
+   if(!type||!value)continue;
+   if(!grouped.has(type))grouped.set(type,[]);
+   grouped.get(type).push({value,count:Number(row.count??row.total??row.rarityCount??0)||0});
+  }
+  return [...grouped.entries()].map(([type,values])=>({type,values})).sort((a,b)=>a.type.localeCompare(b.type));
+ }
  return rows.map(row=>{
   if(!row||typeof row!=='object')return null;
-  const type=String(row.attribute??row.traitType??row.trait_type??row.key??'').trim();
-  let values=row.values??row.valueCounts??row.options??row.traits??row.value_count;
+  const type=String(row.attribute??row.traitType??row.trait_type??row.key??row.name??'').trim();
+  let values=row.values??row.valueCounts??row.options??row.traits??row.value_count??row.items;
   if(!Array.isArray(values)&&values&&typeof values==='object')values=Object.entries(values).map(([value,count])=>({value,count}));
   if(!Array.isArray(values)&&values!==undefined&&values!==null)values=[values];
   const normalized=(Array.isArray(values)?values:[]).map(v=>{
-   const value=String(v&&typeof v==='object'?(v.value??v.name??v.traitValue??v.trait_value??''):v??'').trim();
-   const rawCount=v&&typeof v==='object'?(v.count??v.total??v.rarityCount??0):0;
+   const value=String(v&&typeof v==='object'?(v.value??v.name??v.traitValue??v.trait_value??v.attributeValue??''):v??'').trim();
+   const rawCount=v&&typeof v==='object'?(v.count??v.total??v.rarityCount??v.tokenCount??0):0;
    const count=Number(rawCount);
    return value?{value,count:Number.isFinite(count)?count:0}:null;
   }).filter(Boolean);
@@ -178,7 +189,7 @@ function selectedTraitGroups(){
 function updateTraitSelectionUi(){
  const groups=selectedTraitGroups();const count=groups.reduce((n,g)=>n+g.length,0);
  $('traitSelectionCount').textContent=count+' selected values across '+groups.length+' trait types';
- $('applyTraitFilters').disabled=!traitCollectionSymbol||!count;
+ $('applyTraitFilters')?.remove();
  $('clearTraitFilters').disabled=!count;
 }
 function renderTraitGroups(){
@@ -196,26 +207,28 @@ function renderTraitGroups(){
   if(!traitSelection.has(type))traitSelection.set(type,new Set());
   if(input.checked)traitSelection.get(type).add(value);else traitSelection.get(type).delete(value);
   updateTraitSelectionUi();
+  scheduleTraitFilterSearch();
  }));
  updateTraitSelectionUi();
 }
 async function loadTraitCollection(){
- const button=$('loadTraitCollection');button.disabled=true;
+ const request=++traitLoadRequest;
  try{
   const symbol=parseMagicEdenSymbol($('traitCollectionUrl').value);
   $('traitStatus').textContent='Loading public trait attributes for '+symbol+'…';
-  $('traitGroups').innerHTML='';$('traitResults').innerHTML='<div class="empty">Choose traits after they load.</div>';
+  $('traitGroups').innerHTML='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';
   $('traitResultsMeta').textContent='';$('traitNotice').classList.add('hidden');
   const response=await fetch('/api/market/collection/'+encodeURIComponent(symbol)+'/traits');
   const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not load collection traits');
+  if(request!==traitLoadRequest)return;
   traitCollectionSymbol=symbol;traitGroupsData=normalizeTraitGroups(data.attributes);traitSelection=new Map();
-  if(!traitGroupsData.length)throw new Error('Magic Eden returned no readable trait values for this collection');
+  if(!traitGroupsData.length){const raw=data.attributes;const shape=Array.isArray(raw)?'array['+raw.length+']'+(raw[0]&&typeof raw[0]==='object'?' firstRowKeys='+Object.keys(raw[0]).join(','):''):raw&&typeof raw==='object'?'objectKeys='+Object.keys(raw).join(','):typeof raw;throw new Error('Magic Eden trait response not recognized ('+shape+').');}
   renderTraitGroups();$('traitStatus').textContent='Loaded '+traitGroupsData.length+' trait types for '+symbol+'. Select values below.';
   $('traitNotice').classList.remove('hidden');
  }catch(error){
   traitCollectionSymbol='';traitGroupsData=[];traitSelection=new Map();$('traitGroups').innerHTML='';
-  $('traitStatus').textContent=error.message;$('applyTraitFilters').disabled=true;
- }finally{button.disabled=false;updateTraitSelectionUi();}
+  $('traitStatus').textContent=error.message;
+ }finally{updateTraitSelectionUi();}
 }
 function renderTraitListings(items){
  const grid=$('traitResults');
@@ -232,7 +245,7 @@ function renderTraitListings(items){
 }
 async function applyTraitFilters(){
  const groups=selectedTraitGroups();if(!traitCollectionSymbol||!groups.length)return;
- const request=++traitRequestId;$('applyTraitFilters').disabled=true;
+ const request=++traitRequestId;
  $('traitResults').innerHTML='<div class="empty">Checking matching active Magic Eden listings…</div>';
  $('traitResultsMeta').textContent='Searching '+traitCollectionSymbol+'…';
  try{
@@ -247,12 +260,17 @@ async function applyTraitFilters(){
  }catch(error){if(request===traitRequestId){$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}}
  finally{if(request===traitRequestId)updateTraitSelectionUi();}
 }
-function clearTraitFilters(){
- traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Choose traits, then find matching listings.</div>';updateTraitSelectionUi();
+function scheduleTraitFilterSearch(){
+ if(traitFilterTimer)clearTimeout(traitFilterTimer);
+ traitFilterTimer=setTimeout(()=>{if(selectedTraitGroups().length)applyTraitFilters();else{$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>'; }},350);
 }
-$('loadTraitCollection').addEventListener('click',loadTraitCollection);
-$('traitCollectionUrl').addEventListener('keydown',event=>{if(event.key==='Enter')loadTraitCollection();});
-$('applyTraitFilters').addEventListener('click',applyTraitFilters);
+function clearTraitFilters(){
+ traitSelection=new Map();renderTraitGroups();$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>';updateTraitSelectionUi();
+}
+const traitUrlInput=$('traitCollectionUrl');
+traitUrlInput.addEventListener('paste',()=>setTimeout(()=>{if(traitUrlInput.value.trim())loadTraitCollection();},0));
+traitUrlInput.addEventListener('change',()=>{if(traitUrlInput.value.trim())loadTraitCollection();});
+traitUrlInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();loadTraitCollection();}});
 $('clearTraitFilters').addEventListener('click',clearTraitFilters);
 
 function renderLaunches(data){

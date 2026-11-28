@@ -1329,6 +1329,15 @@ app.get('/api/market/collection/:symbol/traits', async (req, res) => {
   if (cached && Date.now() - cached.at < 10 * 60 * 1000) return res.json(cached.data);
   try {
     const data = await magicEdenGet('/collections/' + encodeURIComponent(symbol) + '/attributes');
+    const sample = Array.isArray(data) ? data[0] : (data && typeof data === 'object' ? Object.values(data)[0] : null);
+    console.info('Magic Eden trait response shape:', JSON.stringify({
+      symbol,
+      topLevelType: Array.isArray(data) ? 'array' : typeof data,
+      topLevelKeys: data && !Array.isArray(data) && typeof data === 'object' ? Object.keys(data).slice(0, 30) : [],
+      arrayLength: Array.isArray(data) ? data.length : null,
+      firstItemType: sample === null || sample === undefined ? null : Array.isArray(sample) ? 'array' : typeof sample,
+      firstItemKeys: sample && typeof sample === 'object' && !Array.isArray(sample) ? Object.keys(sample).slice(0, 30) : []
+    }));
     const result = { success:true, symbol, source:'Magic Eden public Solana API', attributes:data };
     traitAttributesCache.set(key, { at:Date.now(), data:result });
     res.set('Cache-Control','public, max-age=300');
