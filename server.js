@@ -17,8 +17,13 @@ const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 let magicEdenQueue = Promise.resolve();
 let magicEdenLastRequestAt = 0;
 let magicEdenActiveRequests = 0;
-const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 600;
-const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 4;
+let magicEdenRateLimitedUntil = 0;
+let magicEdenAdaptiveIntervalMs = 1200;
+let magicEdenLastRateLimitAt = null;
+const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 1200;
+const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 1;
+const MAGIC_EDEN_ACTIVITY_PAGE_SIZE = 1000;
+const MAGIC_EDEN_ACTIVITY_MAX_PAGES = 3;
 let bitqueryToken = null;
 let bitqueryTokenExpiresAt = 0;
 
@@ -489,31 +494,58 @@ function normalizeCollection(x) {
     verified: x.isVerified ?? x.verified ?? false, collectionAddress, raw: x };
 }
 async function magicEdenGet(path, query = {}) {
-  // Schedule request starts at a safe 100 requests/minute (below Magic Eden's
-  // documented 120 QPM ceiling), while allowing a small bounded number of
-  // in-flight requests. The old queue serialized network completion as well as
-  // request starts, so slow responses unnecessarily stalled every scanner.
-  const scheduled = magicEdenQueue.then(async () => {
-    while (magicEdenActiveRequests >= MAGIC_EDEN_MAX_CONCURRENT_REQUESTS) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    const wait = Math.max(0, MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS - (Date.now() - magicEdenLastRequestAt));
-    if (wait) await new Promise(resolve => setTimeout(resolve, wait));
-    magicEdenLastRequestAt = Date.now();
-    magicEdenActiveRequests++;
-  });
-  magicEdenQueue = scheduled.then(() => undefined, () => undefined);
-  await scheduled;
+  // Keep all public Magic Eden reads under a conservative shared request gate.
+  // A 429 pauses the entire queue and retries this request with exponential backoff.
+  let attempt = 0;
+  while (true) {
+    const scheduled = magicEdenQueue.then(async () => {
+      while (magicEdenActiveRequests >= MAGIC_EDEN_MAX_CONCURRENT_REQUESTS) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      const cooldown = Math.max(0, magicEdenRateLimitedUntil - Date.now());
+      if (cooldown) await new Promise(resolve => setTimeout(resolve, cooldown));
+      const wait = Math.max(0, magicEdenAdaptiveIntervalMs - (Date.now() - magicEdenLastRequestAt));
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      magicEdenLastRequestAt = Date.now();
+      magicEdenActiveRequests++;
+    });
+    magicEdenQueue = scheduled.then(() => undefined, () => undefined);
+    await scheduled;
 
-  try {
-    const url = new URL(MAGIC_EDEN_API_BASE + path);
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && String(value).length) url.searchParams.set(key, String(value));
-    const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) { const error = new Error(body?.error || body?.message || 'Magic Eden returned HTTP ' + response.status); error.status = response.status; throw error; }
-    return body;
-  } finally {
-    magicEdenActiveRequests = Math.max(0, magicEdenActiveRequests - 1);
+    let retry = false;
+    try {
+      const url = new URL(MAGIC_EDEN_API_BASE + path);
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined && value !== null && String(value).length) url.searchParams.set(key, String(value));
+      }
+      const response = await fetch(url, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(12000)
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const error = new Error(body?.error || body?.message || 'Magic Eden returned HTTP ' + response.status);
+        error.status = response.status;
+        if (response.status === 429 && attempt < 2) {
+          const backoffMs = Math.min(120000, 20000 * (2 ** attempt));
+          magicEdenRateLimitedUntil = Math.max(magicEdenRateLimitedUntil, Date.now() + backoffMs);
+          magicEdenAdaptiveIntervalMs = Math.min(3000, Math.max(1500, Math.round(magicEdenAdaptiveIntervalMs * 1.5)));
+          magicEdenLastRateLimitAt = new Date().toISOString();
+          console.warn('Magic Eden rate limit hit; pausing shared request queue for', Math.round(backoffMs / 1000), 'seconds before retry');
+          retry = true;
+        } else {
+          throw error;
+        }
+      } else {
+        return body;
+      }
+    } finally {
+      magicEdenActiveRequests = Math.max(0, magicEdenActiveRequests - 1);
+    }
+    if (retry) {
+      attempt++;
+      continue;
+    }
   }
 }
 
@@ -844,6 +876,8 @@ const magicEdenScanner = {
   salesById: new Map(), rawActivityRows: 0, recognizedSaleRows: 0,
   knownDirectorySymbols: new Set(), priorityCollections: [], priorityCollectionSymbols: new Set(), lastScannedSymbol: null,
   missingTimestampSales: 0, activityTypeCounts: {}, activitySamples: [], errors: [],
+  activityPagesFetched: 0, activityPaginationTruncated: 0,
+  failedCollections: new Map(), collectionsInFlight: new Set(),
   directoryPages: 0, directoryCollectionsAvailable: 0,
   cycleStartedAt: null, lastCycleCompletedAt: null, lastUpdatedAt: null,
   stateLoaded: false, savePending: false,
@@ -865,6 +899,9 @@ function loadMagicEdenScannerState() {
     magicEdenScanner.index = Number.isInteger(saved.index) ? Math.max(0, saved.index) : 0;
     magicEdenScanner.knownDirectorySymbols = new Set(Array.isArray(saved.directorySymbols) ? saved.directorySymbols.map(x => String(x).toLowerCase()) : []);
     magicEdenScanner.priorityCollectionSymbols = new Set(Array.isArray(saved.priorityCollectionSymbols) ? saved.priorityCollectionSymbols.map(x => String(x).toLowerCase()) : []);
+    magicEdenScanner.failedCollections = new Map((Array.isArray(saved.failedCollections) ? saved.failedCollections : [])
+      .filter(item => item?.collection?.symbol)
+      .map(item => [String(item.collection.symbol).toLowerCase(), item]));
     magicEdenScanner.lastScannedSymbol = saved.lastScannedSymbol || null;
     if (!magicEdenScanner.knownDirectorySymbols.size && magicEdenScanner.index > 0) {
       // Older state files did not persist the directory cursor symbol. Restart one full pass to avoid skipping collections.
@@ -893,6 +930,7 @@ function saveMagicEdenScannerState() {
       lastScannedSymbol: magicEdenScanner.lastScannedSymbol,
       directorySymbols: [...magicEdenScanner.knownDirectorySymbols],
       priorityCollectionSymbols: [...magicEdenScanner.priorityCollectionSymbols],
+      failedCollections: [...magicEdenScanner.failedCollections.values()].slice(-500),
       sales: [...magicEdenScanner.salesById.values()]
     };
     const temp = SALES_STATE_FILE + '.tmp';
@@ -1083,26 +1121,66 @@ function recordMagicEdenActivitySale(item, collection) {
 
 async function scanMagicEdenCollection(collection) {
   const symbol = String(collection.symbol || '').trim();
-  if (!symbol) return;
+  if (!symbol) return false;
+  const key = symbol.toLowerCase();
+  const existingRetry = magicEdenScanner.failedCollections.get(key);
+  if (magicEdenScanner.collectionsInFlight.has(key)) return false;
+  if (existingRetry && Number(existingRetry.nextAttemptAt || 0) > Date.now()) return false;
+
+  magicEdenScanner.collectionsInFlight.add(key);
+  let succeeded = false;
   try {
-    // Always fetch the newest activity page first. Deep pagination through
-    // busy collections delayed fresh sales by many minutes; historical rows
-    // are retained in the rolling 24h store from earlier scans.
-    const raw = await magicEdenGet('/collections/' + encodeURIComponent(symbol) + '/activities', { offset: 0, limit: 100 });
-    const rows = findListingRows(raw);
-    magicEdenScanner.rawActivityRows += rows.length;
-    for (const item of rows) { recordMagicEdenActivitySale(item, collection); enqueueArbitrageListing(item, collection); }
+    // Magic Eden documents a maximum activity page size of 1,000. Read up to
+    // three pages, stopping early once the page is short or older than our 24h window.
+    for (let page = 0; page < MAGIC_EDEN_ACTIVITY_MAX_PAGES; page++) {
+      const offset = page * MAGIC_EDEN_ACTIVITY_PAGE_SIZE;
+      const raw = await magicEdenGet('/collections/' + encodeURIComponent(symbol) + '/activities', {
+        offset, limit: MAGIC_EDEN_ACTIVITY_PAGE_SIZE
+      });
+      const rows = findListingRows(raw);
+      magicEdenScanner.activityPagesFetched++;
+      magicEdenScanner.rawActivityRows += rows.length;
+      for (const item of rows) {
+        recordMagicEdenActivitySale(item, collection);
+        enqueueArbitrageListing(item, collection);
+      }
+      if (rows.length < MAGIC_EDEN_ACTIVITY_PAGE_SIZE) break;
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const pageTimes = rows.map(item => normalizeMagicEdenActivityTime(
+        item.blockTime ?? item.block_time ?? item.blocktime ?? item.time ??
+        item.createdAt ?? item.created_at ?? item.timestamp ?? item.ts ?? null
+      )).filter(Boolean).map(value => new Date(value).getTime());
+      if (pageTimes.length && Math.min(...pageTimes) < cutoff) break;
+      if (page === MAGIC_EDEN_ACTIVITY_MAX_PAGES - 1) {
+        magicEdenScanner.activityPaginationTruncated++;
+        console.warn('Magic Eden activity pagination cap reached for', symbol);
+      }
+    }
+    succeeded = true;
+    magicEdenScanner.failedCollections.delete(key);
   } catch (error) {
-    magicEdenScanner.errors.push(symbol + ': ' + error.message);
+    const previous = magicEdenScanner.failedCollections.get(key);
+    const attempts = Number(previous?.attempts || 0) + 1;
+    const baseDelay = error.status === 429 ? 30000 : 15000;
+    const retryDelay = Math.min(10 * 60 * 1000, baseDelay * (2 ** Math.min(attempts - 1, 5)));
+    magicEdenScanner.failedCollections.set(key, {
+      collection, attempts, nextAttemptAt: Date.now() + retryDelay,
+      lastError: error.message, lastStatus: error.status || null
+    });
+    magicEdenScanner.errors.push(symbol + ': ' + error.message + ' (retry scheduled)');
     if (magicEdenScanner.errors.length > 40) magicEdenScanner.errors.shift();
-    console.error('Magic Eden activity lookup failed for', symbol, error.status || 'network', error.message);
+    console.error('Magic Eden activity lookup failed for', symbol, error.status || 'network', error.message,
+      'retry in', Math.round(retryDelay / 1000), 'seconds');
+  } finally {
+    magicEdenScanner.collectionsInFlight.delete(key);
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const [id, sale] of magicEdenScanner.salesById) {
+      if (!sale.time || new Date(sale.time).getTime() < cutoff) magicEdenScanner.salesById.delete(id);
+    }
+    magicEdenScanner.lastUpdatedAt = new Date().toISOString();
+    saveMagicEdenScannerState();
   }
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  for (const [id, sale] of magicEdenScanner.salesById) {
-    if (!sale.time || new Date(sale.time).getTime() < cutoff) magicEdenScanner.salesById.delete(id);
-  }
-  magicEdenScanner.lastUpdatedAt = new Date().toISOString();
-  saveMagicEdenScannerState();
+  return succeeded;
 }
 
 async function runMagicEdenSalesScanner() {
@@ -1131,6 +1209,15 @@ async function runMagicEdenSalesScanner() {
 
         if (!magicEdenScanner.collections.length) {
           await new Promise(resolve => setTimeout(resolve, 30000));
+          continue;
+        }
+
+        const dueRetry = [...magicEdenScanner.failedCollections.entries()]
+          .filter(([key, item]) => Number(item.nextAttemptAt || 0) <= Date.now() &&
+            !magicEdenScanner.collectionsInFlight.has(key))
+          .sort((a, b) => Number(a[1].nextAttemptAt || 0) - Number(b[1].nextAttemptAt || 0))[0];
+        if (dueRetry) {
+          await scanMagicEdenCollection(dueRetry[1].collection);
           continue;
         }
 
@@ -1227,6 +1314,14 @@ async function getMagicEdenSalesSnapshot() {
     activitySamples: magicEdenScanner.activitySamples.slice(0, 8),
     recognizedSaleRows: magicEdenScanner.recognizedSaleRows,
     missingTimestampSales: magicEdenScanner.missingTimestampSales,
+    activityPagesFetched: magicEdenScanner.activityPagesFetched,
+    activityPaginationTruncated: magicEdenScanner.activityPaginationTruncated,
+    failedCollectionsPending: magicEdenScanner.failedCollections.size,
+    rateLimitBackoffUntil: magicEdenRateLimitedUntil ? new Date(magicEdenRateLimitedUntil).toISOString() : null,
+    adaptiveRequestIntervalMs: magicEdenAdaptiveIntervalMs,
+    statePersistence: SALES_STATE_FILE.startsWith('/tmp/')
+      ? 'ephemeral: Railway restarts may clear scanner history; configure SALES_STATE_FILE on an attached persistent volume'
+      : 'configured file path (persistence depends on the mounted storage)',
     scanProgress: {
       running: magicEdenScanner.running,
       cycle: magicEdenScanner.cycle + 1,
@@ -1277,7 +1372,14 @@ async function getGlobalNftSales(minutes) {
       lookupCollectionFromMint(g.sampleMint).catch(() => null);
     }
 
-    const data = { sales, groups: [...groups.values()].sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol), sourceDiagnostics:{ source:'Magic Eden public API', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
+    const data = { sales, groups: [...groups.values()].sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol), sourceDiagnostics:{ source:'Magic Eden public API', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0,
+        activityPagesFetched:snapshotData.activityPagesFetched || 0,
+        activityPaginationTruncated:snapshotData.activityPaginationTruncated || 0,
+        failedCollectionsPending:snapshotData.failedCollectionsPending || 0,
+        rateLimitBackoffUntil:snapshotData.rateLimitBackoffUntil || null,
+        adaptiveRequestIntervalMs:snapshotData.adaptiveRequestIntervalMs || MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS,
+        statePersistence:snapshotData.statePersistence || null,
+        scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
     salesCache.set(minutes, { at: Date.now(), data });
     return data;
   })();
@@ -1358,7 +1460,14 @@ app.get('/api/market/collections', async (req, res) => {
     const magicEdenGroups = salesData.groups.filter(g => Boolean(g.collectionMeta?.collectionSymbol)).length;
     const unresolvedGroups = salesData.groups.filter(g => !(g.collectionMeta?.collectionAddress || g.collectionAddress || g.collectionMeta?.collectionSymbol))
       .slice(0,8).map(g => ({ nftSymbol:g.symbol, sampleMint:g.sampleMint, salesCount:g.salesCount }));
-    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden public API', sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, decodedSales:salesData.sales.length,
+    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden public API', sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0,
+      activityPagesFetched:salesData.sourceDiagnostics?.activityPagesFetched || 0,
+      activityPaginationTruncated:salesData.sourceDiagnostics?.activityPaginationTruncated || 0,
+      failedCollectionsPending:salesData.sourceDiagnostics?.failedCollectionsPending || 0,
+      rateLimitBackoffUntil:salesData.sourceDiagnostics?.rateLimitBackoffUntil || null,
+      adaptiveRequestIntervalMs:salesData.sourceDiagnostics?.adaptiveRequestIntervalMs || null,
+      statePersistence:salesData.sourceDiagnostics?.statePersistence || null,
+      decodedSales:salesData.sales.length,
       groupedSaleIdentities:salesData.groups.length, groupsResolvedToCollections:resolvedGroups, groupsResolvedToMagicEden:magicEdenGroups,
       groupsNotMatchedToCollections:Math.max(0,salesData.groups.length-resolvedGroups), unresolvedSamples:unresolvedGroups,
       note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'All collections in the current Magic Eden directory have been checked. This source does not include sales on other marketplaces.') };
@@ -1369,7 +1478,8 @@ app.get('/api/market/collections', async (req, res) => {
         'Collection cards are grouped by Magic Eden collection symbol or on-chain collection address, never by an individual NFT name.',
         'Magic Eden public read endpoints are rate-limited; collection metadata is cached.',
         'Unresolved assets remain in recent sales and diagnostics but are not shown as collections.',
-        'Magic Eden collections are scanned continuously from its public directory; the first full pass takes time and each collection activity page is limited to 100 rows. This is not a complete all-marketplace Solana sales index and does not include Tensor-only or other marketplace sales.'
+        'Magic Eden collections are scanned continuously from its public directory. Up to three 1,000-row activity pages are checked per collection pass; deeper history may still be truncated on extremely busy collections. This is not a complete all-marketplace Solana sales index and does not include Tensor-only or other marketplace sales.',
+         'Public Magic Eden requests use a conservative shared throttle with global 429 backoff and failed-collection retries. Scanner history is ephemeral on Railway until SALES_STATE_FILE is pointed at an attached persistent volume.'
       ] });
   } catch (error) {
     console.error('NFT marketplace feed failed:', error.status || 'network', error.message);
