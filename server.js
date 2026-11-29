@@ -1920,7 +1920,7 @@ app.get('/api/bot/asset-bids', async (req, res) => {
       if (marginTag === 1) offset += 32;
       else if (marginTag !== 0) continue;
       // Currency=None is the native SOL denomination for Tensor bids.
-      const currencyIsSol = data.readUInt8(107 + (fieldTag === 1 ? 1 : 0) + 1 + (fieldIdTag === 1 ? 32 : 0) + 4 + 4 + 8) === 0;
+      const currencyIsSol = currencyTag === 0;
       if (!currencyIsSol || (expiry > 0 && expiry <= now) || filledQuantity >= quantity) continue;
       bids.push({
         owner,
