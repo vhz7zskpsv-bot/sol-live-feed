@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const app = express();
+app.use(express.json({ limit:'1mb' }));
 const server = http.createServer(app);
 const PORT = process.env.PORT || 8080;
 const API_SH_KEY = process.env.API_SH_KEY;
@@ -1751,6 +1752,117 @@ app.get('/api/bot/wallet-status', async (req, res) => {
       autoBidEnabled:false,
       emergencyStop:true,
       error:error.code === 'BOT_KEY_MISSING' ? 'Bot wallet key is not configured' : 'Bot wallet key format is invalid or unsupported'
+    });
+  }
+});
+
+// Build and simulate one Tensor shared-escrow NFT bid. This route NEVER submits it.
+app.post('/api/bot/simulate-bid', async (req, res) => {
+  try {
+    const mint = String(req.body?.mint || '').trim();
+    const amountSol = Number(req.body?.amountSol);
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+      return res.status(400).json({ success:false, error:'A valid NFT mint address is required' });
+    }
+    if (!Number.isFinite(amountSol) || amountSol <= 0 || amountSol > 1000) {
+      return res.status(400).json({ success:false, error:'Bid amount must be a positive SOL amount' });
+    }
+
+    const keypair = loadTensorBotKeypair();
+    const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const { Connection, PublicKey, Transaction, TransactionInstruction } = require('@solana/web3.js');
+    const [web3, marketplace, escrow] = await Promise.all([
+      import('@solana/web3js-v2'),
+      import('@tensor-foundation/marketplace'),
+      import('@tensor-foundation/escrow')
+    ]);
+    const owner = await web3.createKeyPairSignerFromBytes(
+      new Uint8Array(keypair.secretKey),
+      false
+    );
+    const mintAddress = web3.address(mint);
+    const [marginAccount] = await escrow.findMarginAccountPda({
+      tswap: web3.address('TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN'),
+      owner: owner.address,
+      marginNr: 0
+    });
+
+    const connection = new Connection(rpcUrl, 'confirmed');
+    const [feeBalance, marginInfo] = await Promise.all([
+      connection.getBalance(keypair.publicKey, 'confirmed'),
+      connection.getAccountInfo(new PublicKey(marginAccount), 'confirmed')
+    ]);
+    if (!marginInfo || marginInfo.owner.toBase58() !== 'TSWAPaqyCSx2KABk68Shruf4rp7C7xcNi8hAsbdwmHbN' && marginInfo.owner.toBase58() !== 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN') {
+      return res.status(409).json({ success:false, error:'Tensor Shared Escrow account is not initialized for this bot wallet', marginAccount });
+    }
+    if (marginInfo.data.length !== 143) {
+      return res.status(409).json({ success:false, error:'Tensor Shared Escrow account has an unexpected layout', marginAccount });
+    }
+    const rentReserve = await connection.getMinimumBalanceForRentExemption(143, 'confirmed');
+    const escrowAvailableLamports = Math.max(0, marginInfo.lamports - rentReserve);
+    const amountLamports = BigInt(Math.round(amountSol * 1e9));
+    if (BigInt(escrowAvailableLamports) < amountLamports) {
+      return res.status(409).json({
+        success:false,
+        error:'Tensor Shared Escrow available balance is below this bid amount',
+        escrowAvailableSol:escrowAvailableLamports / 1e9,
+        requestedBidSol:amountSol
+      });
+    }
+    if (feeBalance < 10000) {
+      return res.status(409).json({ success:false, error:'Bot main wallet needs SOL for transaction fees', feeWalletSol:feeBalance / 1e9 });
+    }
+
+    const bidIx = await marketplace.getBidInstructionAsync({
+      owner,
+      amount:amountLamports,
+      target:marketplace.Target.AssetId,
+      targetId:mintAddress,
+      sharedEscrow:marginAccount
+    });
+    const keys = (bidIx.accounts || []).map(meta => {
+      const role = Number(meta.role);
+      return {
+        pubkey:new PublicKey(meta.address),
+        isSigner:role === 2 || role === 3,
+        isWritable:role === 1 || role === 3
+      };
+    });
+    const legacyIx = new TransactionInstruction({
+      programId:new PublicKey(bidIx.programAddress),
+      keys,
+      data:Buffer.from(bidIx.data)
+    });
+    const latest = await connection.getLatestBlockhash('confirmed');
+    const transaction = new Transaction({
+      feePayer:keypair.publicKey,
+      recentBlockhash:latest.blockhash
+    }).add(legacyIx);
+    const simulation = await connection.simulateTransaction(transaction,[keypair]);
+    res.set('Cache-Control','no-store');
+    res.json({
+      success:!simulation.value.err,
+      simulated:true,
+      submitted:false,
+      network:'mainnet-beta',
+      mint,
+      bidSol:amountSol,
+      feeWalletSol:feeBalance / 1e9,
+      escrowAvailableSol:escrowAvailableLamports / 1e9,
+      marginAccount,
+      unitsConsumed:simulation.value.unitsConsumed ?? null,
+      error:simulation.value.err,
+      logs:simulation.value.logs || [],
+      note:'Tensor shared-escrow bid instruction was simulated only. No transaction was sent and no bid was placed.'
+    });
+  } catch (error) {
+    console.error('Tensor bid simulation failed:', error.message);
+    res.set('Cache-Control','no-store');
+    res.status(200).json({
+      success:false,
+      simulated:false,
+      submitted:false,
+      error:'Tensor bid simulation failed. No transaction was sent.'
     });
   }
 });
