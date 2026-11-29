@@ -1961,6 +1961,175 @@ app.get('/api/bot/asset-bids', async (req, res) => {
   }
 });
 
+ 
+// Persistent Tensor watch queue. Deliberately gated until a Railway Volume
+// is mounted at /data and TENSOR_WATCHLIST_STORAGE_READY=true.
+const TENSOR_WATCHLIST_FILE = process.env.TENSOR_WATCHLIST_PATH || '/data/tensor-watchlist.json';
+const TENSOR_WATCHLIST_STORAGE_READY = process.env.TENSOR_WATCHLIST_STORAGE_READY === 'true';
+let tensorWatchQueue = [];
+let tensorWatchWorkerBusy = false;
+let tensorWatchWorkerTimer = null;
+let tensorWatchLastCycleAt = null;
+let tensorWatchLastError = null;
+const TENSOR_WATCH_POLL_GAP_MS = 2000;
+
+function readTensorWatchQueue() {
+  if (!TENSOR_WATCHLIST_STORAGE_READY) return [];
+  try {
+    if (!fs.existsSync(TENSOR_WATCHLIST_FILE)) {
+      fs.mkdirSync(path.dirname(TENSOR_WATCHLIST_FILE), { recursive:true });
+      fs.writeFileSync(TENSOR_WATCHLIST_FILE, JSON.stringify({ version:1, items:[] }, null, 2), { mode:0o600 });
+    }
+    const parsed = JSON.parse(fs.readFileSync(TENSOR_WATCHLIST_FILE, 'utf8'));
+    return Array.isArray(parsed.items) ? parsed.items : [];
+  } catch (error) {
+    tensorWatchLastError = 'Persistent watchlist storage is unavailable: ' + error.message;
+    return [];
+  }
+}
+function writeTensorWatchQueue(items) {
+  if (!TENSOR_WATCHLIST_STORAGE_READY) throw new Error('Persistent watchlist is disabled until a Railway Volume is mounted at /data and TENSOR_WATCHLIST_STORAGE_READY=true.');
+  const dir = path.dirname(TENSOR_WATCHLIST_FILE);
+  fs.mkdirSync(dir, { recursive:true });
+  const temp = TENSOR_WATCHLIST_FILE + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify({ version:1, updatedAt:new Date().toISOString(), items }, null, 2), { mode:0o600 });
+  fs.renameSync(temp, TENSOR_WATCHLIST_FILE);
+  tensorWatchQueue = items;
+}
+function publicTensorWatchItem(item) {
+  return {
+    mint:item.mint,
+    collection:item.collection || null,
+    minBidSol:item.minBidSol,
+    maxBidSol:item.maxBidSol,
+    incrementSol:item.incrementSol,
+    pollIntervalMs:item.pollIntervalMs,
+    enabled:item.enabled !== false,
+    status:item.status || 'queued',
+    lastCheckedAt:item.lastCheckedAt || null,
+    lastError:item.lastError || null,
+    competitorBidSol:item.competitorBidSol ?? null,
+    ownBidSol:item.ownBidSol ?? null,
+    proposedBidSol:item.proposedBidSol ?? null,
+    outbid:item.outbid === true
+  };
+}
+app.get('/api/bot/watchlist', (req,res) => {
+  res.set('Cache-Control','no-store');
+  res.json({
+    success:true,
+    storageReady:TENSOR_WATCHLIST_STORAGE_READY,
+    workerRunning:!tensorWatchWorkerBusy && TENSOR_WATCHLIST_STORAGE_READY,
+    lastCycleAt:tensorWatchLastCycleAt,
+    lastError:tensorWatchLastError,
+    pollGapMs:TENSOR_WATCH_POLL_GAP_MS,
+    count:tensorWatchQueue.length,
+    items:tensorWatchQueue.map(publicTensorWatchItem),
+    note:TENSOR_WATCHLIST_STORAGE_READY ? 'Persistent read-only monitor. It never signs or sends bids.' : 'Attach a persistent Railway Volume at /data before enabling the 24/7 watch queue.'
+  });
+});
+app.post('/api/bot/watchlist', (req,res) => {
+  try {
+    if (!TENSOR_WATCHLIST_STORAGE_READY) throw new Error('Persistent watchlist is disabled until a Railway Volume is mounted at /data and TENSOR_WATCHLIST_STORAGE_READY=true.');
+    const token = String(req.get('x-bot-control-token') || '');
+    if (!process.env.TENSOR_BOT_CONTROL_TOKEN || token !== process.env.TENSOR_BOT_CONTROL_TOKEN) {
+      return res.status(401).json({ success:false, error:'Bot control token is missing or invalid.' });
+    }
+    const mints = Array.isArray(req.body?.mints) ? req.body.mints : [];
+    if (!mints.length || mints.length > 1000) throw new Error('Provide between 1 and 1000 NFT mint addresses.');
+    const minBidSol = Number(req.body.minBidSol);
+    const maxBidSol = Number(req.body.maxBidSol);
+    const incrementSol = Number(req.body.incrementSol ?? 0.01);
+    const pollIntervalMs = Math.max(30000, Math.min(3600000, Number(req.body.pollIntervalMs) || 60000));
+    if (!Number.isFinite(minBidSol) || minBidSol <= 0 || !Number.isFinite(maxBidSol) || maxBidSol < minBidSol || !Number.isFinite(incrementSol) || incrementSol <= 0) {
+      throw new Error('Invalid min/max bid or outbid increment.');
+    }
+    const byMint = new Map(tensorWatchQueue.map(item => [item.mint,item]));
+    let added = 0;
+    for (const raw of mints) {
+      const mint = String(raw || '').trim();
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) continue;
+      if (byMint.has(mint)) continue;
+      if (byMint.size >= 1000) break;
+      byMint.set(mint,{
+        mint,
+        collection:String(req.body.collection || '').slice(0,80),
+        minBidSol,maxBidSol,incrementSol,pollIntervalMs,
+        enabled:true,status:'queued',createdAt:new Date().toISOString(),
+        lastCheckedAt:null,lastError:null,competitorBidSol:null,ownBidSol:null,proposedBidSol:null,outbid:false
+      });
+      added++;
+    }
+    const items = Array.from(byMint.values());
+    writeTensorWatchQueue(items);
+    res.status(200).json({ success:true, added, count:items.length, note:'Added to persistent read-only monitoring. No bid transaction was sent.' });
+  } catch (error) {
+    res.status(400).json({ success:false, error:error.message });
+  }
+});
+app.delete('/api/bot/watchlist/:mint', (req,res) => {
+  try {
+    if (!TENSOR_WATCHLIST_STORAGE_READY) throw new Error('Persistent watchlist storage is not ready.');
+    const token = String(req.get('x-bot-control-token') || '');
+    if (!process.env.TENSOR_BOT_CONTROL_TOKEN || token !== process.env.TENSOR_BOT_CONTROL_TOKEN) {
+      return res.status(401).json({ success:false, error:'Bot control token is missing or invalid.' });
+    }
+    const mint = String(req.params.mint || '');
+    const items = tensorWatchQueue.filter(item => item.mint !== mint);
+    writeTensorWatchQueue(items);
+    res.json({ success:true, removed:tensorWatchQueue.length-items.length, count:items.length });
+  } catch (error) {
+    res.status(400).json({ success:false, error:error.message });
+  }
+});
+async function runTensorWatchWorkerOnce() {
+  if (!TENSOR_WATCHLIST_STORAGE_READY || tensorWatchWorkerBusy || !tensorWatchQueue.length) return;
+  tensorWatchWorkerBusy = true;
+  try {
+    const now = Date.now();
+    const due = tensorWatchQueue.find(item => item.enabled !== false &&
+      (!item.lastCheckedAt || now - Date.parse(item.lastCheckedAt) >= Math.max(30000, Number(item.pollIntervalMs)||60000)));
+    if (!due) return;
+    const response = await fetch('http://127.0.0.1:' + PORT + '/api/bot/asset-bids?mint=' + encodeURIComponent(due.mint), {
+      headers:{ accept:'application/json', 'cache-control':'no-cache' },
+      signal:AbortSignal.timeout(20000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) throw new Error(data.error || 'Tensor bid-book read failed');
+    const competitor = Number(data.topCompetitor?.amountSol || 0);
+    const own = Number(data.topOwn?.amountSol || 0);
+    const proposed = competitor > own ? competitor + Number(due.incrementSol) : null;
+    due.competitorBidSol = competitor || null;
+    due.ownBidSol = own || null;
+    due.outbid = proposed !== null && proposed > own;
+    due.proposedBidSol = proposed !== null && proposed <= Number(due.maxBidSol) ? Number(proposed.toFixed(9)) : null;
+    due.status = proposed === null ? 'watching' : (proposed <= Number(due.maxBidSol) ? 'outbid-proposal' : 'max-bid-reached');
+    due.lastCheckedAt = new Date().toISOString();
+    due.lastError = null;
+    tensorWatchLastCycleAt = due.lastCheckedAt;
+    writeTensorWatchQueue(tensorWatchQueue);
+  } catch (error) {
+    tensorWatchLastError = error.message;
+    const first = tensorWatchQueue.find(item => item.enabled !== false && (!item.lastError || item.status !== 'error'));
+    if (first) {
+      first.status = 'error';
+      first.lastError = error.message;
+      first.lastCheckedAt = new Date().toISOString();
+      try { writeTensorWatchQueue(tensorWatchQueue); } catch (_) {}
+    }
+  } finally {
+    tensorWatchWorkerBusy = false;
+  }
+}
+function scheduleTensorWatchWorker() {
+  if (tensorWatchWorkerTimer) clearTimeout(tensorWatchWorkerTimer);
+  tensorWatchWorkerTimer = setTimeout(async () => {
+    await runTensorWatchWorkerOnce();
+    scheduleTensorWatchWorker();
+  }, TENSOR_WATCH_POLL_GAP_MS);
+  if (typeof tensorWatchWorkerTimer.unref === 'function') tensorWatchWorkerTimer.unref();
+}
+
 app.get('/api/config', (req, res) => {
   res.json({
     provider: 'Magic Eden public API + Solana public RPC',
@@ -2017,4 +2186,11 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   console.log('Sales feed: continuous scan of the full Magic Eden public collection directory and recent collection activities.');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
+  tensorWatchQueue = readTensorWatchQueue();
+  if (TENSOR_WATCHLIST_STORAGE_READY) {
+    console.log('Tensor watch worker enabled: persistent read-only monitoring; live bid execution remains disabled.');
+    scheduleTensorWatchWorker();
+  } else {
+    console.log('Tensor watch worker paused: attach persistent Railway Volume at /data and set TENSOR_WATCHLIST_STORAGE_READY=true.');
+  }
 });
