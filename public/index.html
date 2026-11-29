@@ -312,6 +312,7 @@ function renderTraitAssets(){
   const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
   return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · no bid sent</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(mint?'<button type="button" class="traitApply simulateTensorBid" data-mint="'+escapeHtml(mint)+'" style="margin-top:8px">Simulate Tensor bid</button>':'')+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
  }).join(''):'<div class="empty">No matching NFTs found in this DAS inventory page.</div>';
+ updateTraitBidEstimate();
 }
 async function scanTraitAssets(){
  const groups=selectedTraitGroups();if(!traitCollectionSymbol||!groups.length)return;
