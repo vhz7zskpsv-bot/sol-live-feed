@@ -20,9 +20,45 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 @media(max-width:900px){.traitGroups{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:600px){.traitGroups{grid-template-columns:1fr;padding:0 9px 10px}.traitTools{padding:0 9px 10px}.traitActions{padding:0 9px 10px}.traitUrl{min-width:100%}.traitLoad{width:100%}}
 
 .traitBidSettings{margin:0 14px 14px;padding:14px;border:1px solid #25445f;border-radius:12px;background:linear-gradient(145deg,#0d1b2b,#0a1421)}.traitBidSettings h3{font-size:13px;margin:0 0 5px;color:#dff8ff}.traitBidSettings .bidHelp{font-size:10px;color:var(--muted);line-height:1.5;margin-bottom:12px}.bidFields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.bidField label{display:block;font-size:10px;color:#9bb1cb;margin-bottom:6px}.bidField input,.bidField select{width:100%;min-width:0;background:#08111d;border:1px solid #29425d;color:var(--text);padding:10px;border-radius:8px;outline:none}.bidExposure{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid #20334d;font-size:11px;color:#9bb1cb}.bidExposure strong{color:var(--cyan);font-size:13px}.bidReadOnly{margin-top:10px;font-size:10px;color:#d8bd84;line-height:1.5}@media(max-width:700px){.traitBidSettings{margin:0 9px 10px}.bidFields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Compact app navigation: keep each major tool in its own view instead of one long page. */
+.appTabs{display:flex;gap:7px;overflow-x:auto;padding:10px 0 12px;margin:2px 0 12px;position:sticky;top:0;z-index:30;background:rgba(8,12,22,.96);backdrop-filter:blur(12px);scrollbar-width:thin}
+.appTab{flex:0 0 auto;border:1px solid #20344e;background:#0d1727;color:#9fb4ce;padding:10px 13px;border-radius:10px;font-size:12px;font-weight:700}
+.appTab.active{border-color:#29c7e8;background:#102a3b;color:#8cecff;box-shadow:0 0 16px rgba(41,199,232,.12)}
+.appTabPanel{display:none;min-width:0}.appTabPanel.active{display:block}
+.directoryTools{display:flex;gap:9px;padding:12px;flex-wrap:wrap}
+.directoryTools input{flex:1;min-width:170px;background:#0b1422;border:1px solid #263a55;border-radius:9px;padding:10px 12px;color:#e8efff}
+.directoryList{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:9px;padding:0 12px 12px}
+.directoryItem{display:flex;align-items:center;gap:10px;min-width:0;padding:10px;border:1px solid #1c2b41;border-radius:10px;background:#0b1320}
+.directoryItem img,.directoryAvatar{width:38px;height:38px;flex:0 0 38px;border-radius:9px;object-fit:cover;background:#15243a;display:grid;place-items:center;color:#7deaff;font-size:10px}
+.directoryInfo{min-width:0;flex:1}.directoryName{font-size:12px;font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.directorySymbol{font-size:10px;color:#8197b4;margin-top:3px}.directoryFloor{font-size:10px;color:#7deaff;margin-top:4px}
+.directoryMeta{padding:0 12px 10px;color:#8fa5c2;font-size:11px}
+.directoryPager{display:flex;align-items:center;justify-content:space-between;padding:0 12px 14px;gap:10px}
+.directoryPager button{padding:8px 12px;font-size:11px}.directoryPager button:disabled{opacity:.4}
+@media(max-width:700px){.appTabs{margin-left:-2px;margin-right:-2px}.appTab{padding:9px 11px}.directoryList{grid-template-columns:1fr}}
+
 </style></head><body><main>
 <header class="header"><div class="brand"><div class="logo">✦</div><div><h1>Solana NFT Market Pulse</h1><div class="sub">Live collections ranked by real marketplace sales</div></div></div><div class="headerRight"><span class="pill"><i class="liveDot"></i>READ ONLY · LIVE DATA</span><div class="walletBox"><div class="walletActions"><button class="walletBtn phantomBtn" id="connectPhantom" type="button">Connect Phantom</button><button class="walletBtn solflareBtn" id="connectSolflare" type="button">Connect Solflare</button></div><div class="walletConnected" id="walletConnected" hidden><div class="walletIdentity"><span class="walletDot"></span><span id="walletName">Wallet</span><strong id="walletAddress">—</strong></div><div class="walletBalance"><span id="walletBalance">Balance loading…</span><button class="walletDisconnect" id="disconnectWallet" type="button">Disconnect</button></div></div><div class="walletStatus" id="walletStatus" role="status" aria-live="polite">Connect a wallet to view its public address and SOL balance. No transactions.</div></div></div></header>
 <section class="stats"><div class="stat"><div class="statLabel">Active collections</div><div class="statValue" id="activeCount">—</div><div class="statHint">Collections with verified collection identity</div></div><div class="stat"><div class="statLabel">Recent sales</div><div class="statValue" id="salesCount">—</div><div class="statHint">Decoded Magic Eden trades</div></div><div class="stat"><div class="statLabel">SOL volume</div><div class="statValue" id="volumeSol">—</div><div class="statHint">SOL-denominated sale amounts only</div></div><div class="stat"><div class="statLabel">Data sources</div><div class="statValue" style="font-size:17px">3 APIs</div><div class="statHint">Magic Eden + Solana RPC + QuickNode DAS</div></div></section>
+<nav class="appTabs" id="appTabs" aria-label="Dashboard sections">
+<button class="appTab active" data-app-tab="sales" type="button">Sales</button>
+<button class="appTab" data-app-tab="collections" type="button">Collection Directory</button>
+<button class="appTab" data-app-tab="arbitrage" type="button">Arbitrage</button>
+<button class="appTab" data-app-tab="traits" type="button">Traits & Bids</button>
+<button class="appTab" data-app-tab="mints" type="button">Mint Scanner</button>
+<button class="appTab" data-app-tab="wallet" type="button">Wallet</button>
+<button class="appTab" data-app-tab="overview" type="button">Overview</button>
+</nav>
+<div id="appTabPanels">
+<section class="appTabPanel active" id="app-tab-sales"></section>
+<section class="appTabPanel" id="app-tab-collections"></section>
+<section class="appTabPanel" id="app-tab-arbitrage"></section>
+<section class="appTabPanel" id="app-tab-traits"></section>
+<section class="appTabPanel" id="app-tab-mints"></section>
+<section class="appTabPanel" id="app-tab-wallet"></section>
+<section class="appTabPanel" id="app-tab-overview"></section>
+</div>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
 <div class="layout"><section class="panel"><div class="sectionHead"><h2>Collections</h2><span id="collectionCount">Loading…</span></div><div id="collections" class="collectionGrid"><div class="empty">Fetching live collection activity…</div></div><div id="allNotice" class="notice hidden"></div></section>
 <aside class="side"><section class="panel"><div class="sectionHead"><h2>Latest sales</h2><span id="saleWindow">Last 15m</span></div><div id="salesFeed" class="salesList"><div class="empty">Loading real sales…</div></div></section><section class="panel"><div class="sectionHead"><h2>Coverage</h2><span>Source status</span></div><div style="padding:0 15px 15px;color:#91a6c2;font-size:11px;line-height:1.8"><div>● <b style="color:var(--green)">Magic Eden public API</b> — popular collections + recent collection sales</div><div>● <b style="color:var(--green)">Solana public RPC</b> — sampled NFT mint discovery</div><div>○ <b style="color:#d5b778">QuickNode DAS</b> — metadata hydration for discovered mints</div><div>○ Chadbot — not used as a data provider</div></div></section></aside></div>
@@ -480,7 +516,74 @@ async function openCollection(collectionId){
 
 $('activeListingsTab').addEventListener('click',()=>setDetailTab('listings'));$('recentSalesTab').addEventListener('click',()=>setDetailTab('sales'));$('search').addEventListener('input',renderCollections);$('refresh').addEventListener('click',loadMarket);$('closeDetail').addEventListener('click',()=>$('detail').classList.add('hidden'));
 document.querySelectorAll('[data-min]').forEach(btn=>btn.addEventListener('click',()=>{selectedMinutes=Number(btn.dataset.min);document.querySelectorAll('[data-min]').forEach(x=>x.classList.toggle('active',x===btn));loadMarket()}));
-loadMarket();loadLaunches();loadArbitrage();
+
+function setupAppTabs(){
+ const panels={
+  sales:$('app-tab-sales'),collections:$('app-tab-collections'),arbitrage:$('app-tab-arbitrage'),
+  traits:$('app-tab-traits'),mints:$('app-tab-mints'),wallet:$('app-tab-wallet'),overview:$('app-tab-overview')
+ };
+ const toolbar=document.querySelector('.toolbar');
+ const filterGroups=toolbar?toolbar.querySelectorAll('.filters'):[];
+ const layout=document.querySelector('.layout');
+ const collectionPanel=$('collections').closest('.panel');
+ const salesPanel=$('salesFeed').closest('.panel');
+ const side=$('salesFeed').parentElement;
+ const coveragePanel=side.querySelector('.panel:last-child');
+ const arbPanel=$('arbGrid').closest('.panel');
+ const mintPanel=$('launchGrid').closest('.panel');
+ const traitPanel=$('traitSelector');
+ const walletBox=document.querySelector('.walletBox');
+ const detail=$('detail');
+ const directoryPanel=document.createElement('section');
+ directoryPanel.className='panel';
+ directoryPanel.innerHTML='<div class="sectionHead"><h2>Full Collection Directory</h2><span id="directoryCount">Loading…</span></div><div class="directoryTools"><input id="directorySearch" type="search" placeholder="Search every Magic Eden collection…"></div><div class="directoryMeta" id="directoryMeta">Loading collection directory…</div><div class="directoryList" id="directoryResults"></div><div class="directoryPager"><button id="directoryPrev" type="button" disabled>← Previous</button><span id="directoryPageLabel">Page 1</span><button id="directoryNext" type="button" disabled>Next →</button></div>';
+ if(filterGroups[0])panels.sales.appendChild(filterGroups[0]);
+ panels.sales.appendChild(salesPanel);
+ if(filterGroups[1])panels.collections.appendChild(filterGroups[1]);
+ panels.collections.appendChild(directoryPanel);
+ panels.collections.appendChild(collectionPanel);
+ panels.arbitrage.appendChild(arbPanel);
+ panels.traits.appendChild(traitPanel);
+ panels.mints.appendChild(mintPanel);
+ if(walletBox)panels.wallet.appendChild(walletBox);
+ if(coveragePanel)panels.overview.appendChild(coveragePanel);
+ if(detail)panels.collections.appendChild(detail);
+ if(toolbar)toolbar.remove();
+ if(layout)layout.remove();
+ document.querySelectorAll('[data-app-tab]').forEach(button=>button.addEventListener('click',()=>setAppTab(button.dataset.appTab)));
+ $('directorySearch').addEventListener('input',()=>{directoryPage=1;loadDirectoryPage();});
+ $('directoryPrev').addEventListener('click',()=>{directoryPage=Math.max(1,directoryPage-1);loadDirectoryPage();});
+ $('directoryNext').addEventListener('click',()=>{directoryPage++;loadDirectoryPage();});
+}
+function setAppTab(name){
+ document.querySelectorAll('[data-app-tab]').forEach(button=>button.classList.toggle('active',button.dataset.appTab===name));
+ document.querySelectorAll('.appTabPanel').forEach(panel=>panel.classList.toggle('active',panel.id==='app-tab-'+name));
+ if(name==='collections'&&!directoryLoaded)loadDirectoryPage();
+}
+let directoryPage=1,directoryLoaded=false,directoryPages=1;
+async function loadDirectoryPage(){
+ const results=$('directoryResults');if(!results)return;
+ const q=$('directorySearch').value.trim();
+ results.innerHTML='<div class="empty">Loading collection directory…</div>';
+ try{
+  const url='/api/market/directory?page='+directoryPage+'&limit=50&q='+encodeURIComponent(q);
+  const response=await fetch(url);const data=await response.json();
+  if(!response.ok||!data.success)throw new Error(data.error||'Directory request failed');
+  directoryPage=data.pagination.page;directoryPages=data.pagination.pages;directoryLoaded=true;
+  $('directoryCount').textContent=data.pagination.total.toLocaleString()+' collections';
+  $('directoryPageLabel').textContent='Page '+directoryPage+' / '+directoryPages;
+  $('directoryPrev').disabled=directoryPage<=1;$('directoryNext').disabled=directoryPage>=directoryPages;
+  const progress=data.scanProgress||{};
+  $('directoryMeta').textContent='Showing '+(data.pagination.total?((directoryPage-1)*50+1):0)+'–'+Math.min(directoryPage*50,data.pagination.total)+' of '+data.pagination.total.toLocaleString()+' · scanner '+Number(progress.scanned||0).toLocaleString()+'/'+Number(progress.total||0).toLocaleString()+' collections checked';
+  results.innerHTML=data.items.length?data.items.map(item=>{
+   const avatar=item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div class="directoryAvatar">'+escapeHtml((item.symbol||'NFT').slice(0,3))+'</div>';
+   const href='https://magiceden.io/marketplace/'+encodeURIComponent(item.symbol||'');
+   return '<article class="directoryItem">'+avatar+'<div class="directoryInfo"><div class="directoryName">'+escapeHtml(item.name||item.symbol)+'</div><div class="directorySymbol">'+escapeHtml(item.symbol||'')+(item.verified?' · Verified':'')+'</div><div class="directoryFloor">Floor '+money(item.floorPrice)+' SOL · Listed '+money(item.listedCount)+'</div></div><a href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:11px">Open ↗</a></article>';
+  }).join(''):'<div class="empty">No collections match this search.</div>';
+ }catch(error){results.innerHTML='<div class="empty">Could not load directory: '+escapeHtml(error.message)+'</div>'}
+}
+
+setupAppTabs();loadMarket();loadLaunches();loadArbitrage();
 setInterval(()=>{if(!document.hidden)loadMarket({silent:true});},15000);
 setInterval(()=>{if(!document.hidden)loadLaunches();},60000);
 setInterval(()=>{if(!document.hidden)loadArbitrage();},30000);
