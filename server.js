@@ -2019,7 +2019,7 @@ app.get('/api/bot/watchlist', (req,res) => {
   res.json({
     success:true,
     storageReady:TENSOR_WATCHLIST_STORAGE_READY,
-    workerRunning:!tensorWatchWorkerBusy && TENSOR_WATCHLIST_STORAGE_READY,
+    workerRunning:TENSOR_WATCHLIST_STORAGE_READY,
     lastCycleAt:tensorWatchLastCycleAt,
     lastError:tensorWatchLastError,
     pollGapMs:TENSOR_WATCH_POLL_GAP_MS,
