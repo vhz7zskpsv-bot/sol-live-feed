@@ -1878,7 +1878,7 @@ app.get('/api/bot/asset-bids', async (req, res) => {
   }
   try {
     const { Connection, PublicKey } = require('@solana/web3.js');
-    const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const rpcUrl = 'https://api.mainnet-beta.solana.com'; // free public RPC; do not consume QuickNode credits
     const connection = new Connection(rpcUrl, 'confirmed');
     const programId = new PublicKey('TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp');
     const accounts = await connection.getProgramAccounts(programId, {
