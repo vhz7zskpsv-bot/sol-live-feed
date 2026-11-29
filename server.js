@@ -19,7 +19,7 @@ let magicEdenLastRequestAt = 0;
 let magicEdenActiveRequests = 0;
 // One shared, conservative request lane for both the hot and full-directory
 // scanners. This stays well below Magic Eden's published per-key request ceiling.
-const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 1000;
+const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 550; // 109 requests/min, below Magic Eden's 120 QPM public limit.
 const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 1;
 let bitqueryToken = null;
 let bitqueryTokenExpiresAt = 0;
@@ -73,6 +73,7 @@ async function bitqueryGraphql(query) {
 }
 
 
+app.use(express.json({ limit: '32kb' }));
 app.use(express.static('public'));
 
 async function apiShGet(path, query = {}) {
@@ -1130,25 +1131,18 @@ async function scanMagicEdenCollection(collection) {
   let succeeded = false;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    // Read up to three newest pages for busy collections. Stop early when a
-    // page is short or its oldest timestamp is already outside our 24h window.
-    for (let page = 0; page < 3; page++) {
-      const raw = await magicEdenGet(
-        '/collections/' + encodeURIComponent(symbol) + '/activities',
-        { offset: page * 100, limit: 100 }
-      );
-      const rows = findListingRows(raw);
-      magicEdenScanner.rawActivityRows += rows.length;
-      for (const item of rows) {
-        recordMagicEdenActivitySale(item, collection);
-        enqueueArbitrageListing(item, collection);
-      }
-      if (rows.length < 100) break;
-      const rowTimes = rows.map(item => normalizeMagicEdenActivityTime(
-        item.blockTime ?? item.block_time ?? item.blocktime ?? item.time ??
-        item.createdAt ?? item.created_at ?? item.timestamp ?? item.ts ?? null
-      )).filter(Boolean).map(value => new Date(value).getTime());
-      if (rowTimes.length && Math.min(...rowTimes) < cutoff) break;
+    // Magic Eden supports up to 1,000 activity rows per request. Fetching
+    // one full page avoids spending 3 rate-limited requests to retrieve only
+    // 300 rows, and materially reduces the gap between collection refreshes.
+    const raw = await magicEdenGet(
+      '/collections/' + encodeURIComponent(symbol) + '/activities',
+      { offset: 0, limit: 1000 }
+    );
+    const rows = findListingRows(raw);
+    magicEdenScanner.rawActivityRows += rows.length;
+    for (const item of rows) {
+      recordMagicEdenActivitySale(item, collection);
+      enqueueArbitrageListing(item, collection);
     }
     succeeded = true;
     magicEdenCollectionScanAt.set(scanKey, Date.now());
@@ -1391,6 +1385,40 @@ app.get('/api/bitquery/test', async (req, res) => {
   } catch (error) {
     console.error('Bitquery test failed:', error.status || 'network', error.message);
     res.status(error.status || 502).json({ success: false, provider: 'Bitquery V2', error: error.message, details: error.details || undefined });
+  }
+});
+
+app.get('/api/market/directory', async (req, res) => {
+  try {
+    loadMagicEdenScannerState();
+    const directory = await getAllMagicEdenCollections();
+    magicEdenScanner.collections = directory.collections;
+    magicEdenScanner.directoryPages = directory.pages;
+    magicEdenScanner.directoryCollectionsAvailable = directory.collections.length;
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 50));
+    const totalItems = directory.collections.filter(c =>
+      !q || String(c.name || '').toLowerCase().includes(q) ||
+        String(c.symbol || '').toLowerCase().includes(q)
+    );
+    const total = totalItems.length;
+    const pages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(pages, Math.max(1, Number(req.query.page) || 1));
+    const items = totalItems.slice((page - 1) * limit, page * limit);
+    res.set('Cache-Control', 'public, max-age=10');
+    res.json({
+      success: true, source: 'Magic Eden public collection directory',
+      items, pagination: { page, limit, total, pages },
+      scanProgress: {
+        running: magicEdenScanner.running, scanned: magicEdenScanner.index,
+        total: magicEdenScanner.directoryCollectionsAvailable,
+        lastUpdatedAt: magicEdenScanner.lastUpdatedAt,
+        lastCycleCompletedAt: magicEdenScanner.lastCycleCompletedAt
+      }
+    });
+  } catch (error) {
+    console.error('Magic Eden collection directory failed:', error.status || 'network', error.message);
+    res.status(error.status || 502).json({ success: false, error: error.message });
   }
 });
 
@@ -1755,6 +1783,6 @@ async function loadData(path,label){
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
-  console.log('Sales feed: continuous scan of the full Magic Eden public collection directory and recent collection activities.');
+  console.log('Sales feed: Magic Eden public collection activity scanner (up to 1,000 rows per collection request).');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
 });
