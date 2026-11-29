@@ -36,7 +36,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <div class="traitActions"><button id="clearTraitFilters" class="traitClear" type="button" disabled>Clear traits</button><span id="traitSelectionCount" class="traitResultsMeta">No traits selected</span></div>
 <div id="traitNotice" class="traitNotice hidden">Only currently active Magic Eden listings can be checked here. Unlisted NFTs are not included. This feature does not place bids or sign wallet transactions.</div>
 
-<div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidIncrement">Outbid increment (SOL)</label><input id="traitBidIncrement" type="number" min="0.001" step="0.001" value="0.01"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label>Target quantity</label><div id="traitNftQty" style="padding:10px;border:1px solid var(--line);border-radius:8px;color:var(--cyan)">All matching NFTs</div></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Tensor Shared Escrow simulation only. Live bids and automatic rebidding remain disabled until transaction execution and cancellation are verified.</div></div>
+<div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidIncrement">Outbid increment (SOL)</label><input id="traitBidIncrement" type="number" min="0.001" step="0.001" value="0.01"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label>Target quantity</label><div id="traitNftQty" style="padding:10px;border:1px solid var(--line);border-radius:8px;color:var(--cyan)">All matching NFTs</div></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Read-only 24/7 watch queue. The worker checks on-chain bids and calculates proposals only; it never signs or sends a bid. Polling is rate-limited to at least 30 seconds per NFT.</div><div class="bidField" style="margin-top:10px"><label for="tensorWatchToken">Bot control token (same value as Railway TENSOR_BOT_CONTROL_TOKEN)</label><input id="tensorWatchToken" type="password" autocomplete="off" placeholder="Enter control token"></div><div class="traitActions" style="padding:10px 0 0"><button id="addAllToWatchlist" class="traitApply" type="button" disabled>Add all scanned NFTs to Watchlist</button><button id="refreshTensorWatchlist" class="traitClear" type="button">Refresh Watchlist</button><span id="tensorWatchStatus" class="traitResultsMeta">Checking persistent watchlist storage…</span></div><div id="tensorWatchItems" class="traitResultsMeta"></div></div>
 <div id="traitResultsMeta" class="traitResultsMeta"></div>
 <div id="traitResults" class="listingGrid"><div class="empty">Trait matches will appear here.</div></div>
 <div class="traitActions" style="padding-top:12px"><button id="scanTraitAssets" class="traitApply" type="button" disabled>Scan Full Collection</button><span id="traitAssetStatus" class="traitResultsMeta">Full inventory scan includes listed and unlisted collection assets when indexed by DAS.</span></div>
@@ -305,6 +305,33 @@ async function applyTraitFilters(){
  }catch(error){if(request===traitRequestId){$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}}
  finally{if(request===traitRequestId)updateTraitSelectionUi();}
 }
+
+async function refreshTensorWatchlist(){
+ const status=$('tensorWatchStatus'),list=$('tensorWatchItems');
+ try{
+  const response=await fetch('/api/bot/watchlist',{cache:'no-store'}),data=await response.json();
+  if(!response.ok||!data.success)throw new Error(data.error||'Watchlist status unavailable');
+  status.textContent=data.storageReady?'Persistent worker ready · '+data.count+' NFTs queued · poll gap '+(data.pollGapMs/1000)+'s':'Paused · Railway persistent Volume at /data is required before queue activation.';
+  list.innerHTML=(data.items||[]).map(item=>'<div style="padding:5px 0;border-top:1px solid #20334d">'+escapeHtml(short(item.mint))+' · '+escapeHtml(item.status)+' · competitor '+(item.competitorBidSol??'—')+' SOL · proposal '+(item.proposedBidSol??'—')+' SOL</div>').join('');
+ }catch(error){status.textContent=error.message;}
+}
+async function addTraitAssetsToWatchlist(){
+ const token=$('tensorWatchToken').value.trim();
+ const mints=[...new Set(traitAssetMatches.map(item=>String(item.mint||item.id||'').trim()).filter(Boolean))];
+ if(!token){$('tensorWatchStatus').textContent='Enter the control token configured in Railway Variables first.';return;}
+ if(!mints.length){$('tensorWatchStatus').textContent='Scan the full collection first; no matching NFTs are loaded.';return;}
+ const minBidSol=Number($('traitMinBid').value),maxBidSol=Number($('traitMaxBid').value),incrementSol=Number($('traitBidIncrement').value);
+ if(!(minBidSol>0&&maxBidSol>=minBidSol&&incrementSol>0)){$('tensorWatchStatus').textContent='Check minimum, maximum and increment settings.';return;}
+ const button=$('addAllToWatchlist');button.disabled=true;button.textContent='Adding…';
+ try{
+  const response=await fetch('/api/bot/watchlist',{method:'POST',headers:{'content-type':'application/json','x-bot-control-token':token},body:JSON.stringify({mints,collection:traitCollectionSymbol,minBidSol,maxBidSol,incrementSol,pollIntervalMs:Number($('traitBidFrequency').value)})});
+  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not add watchlist');
+  $('tensorWatchStatus').textContent=data.added+' NFTs added · '+data.count+' total. Read-only monitoring only.';
+  await refreshTensorWatchlist();
+ }catch(error){$('tensorWatchStatus').textContent=error.message;}
+ finally{button.disabled=false;button.textContent='Add all scanned NFTs to Watchlist';}
+}
+document.addEventListener('DOMContentLoaded',()=>{ $('addAllToWatchlist')?.addEventListener('click',addTraitAssetsToWatchlist); $('refreshTensorWatchlist')?.addEventListener('click',refreshTensorWatchlist); refreshTensorWatchlist(); });
 function renderTraitAssets(){
  const grid=$('traitAssetResults');
  grid.innerHTML=traitAssetMatches.length?traitAssetMatches.map(item=>{
