@@ -2098,12 +2098,21 @@ async function runTensorWatchWorkerOnce() {
     if (!response.ok || !data.success) throw new Error(data.error || 'Tensor bid-book read failed');
     const competitor = Number(data.topCompetitor?.amountSol || 0);
     const own = Number(data.topOwn?.amountSol || 0);
-    const proposed = competitor > own ? competitor + Number(due.incrementSol) : null;
+    let proposed = null;
+    let proposalReason = null;
+    if (!data.topOwn) {
+      proposed = competitor > 0 ? Math.max(Number(due.minBidSol), competitor + Number(due.incrementSol)) : Number(due.minBidSol);
+      proposalReason = 'initial-bid';
+    } else if (competitor > own) {
+      proposed = competitor + Number(due.incrementSol);
+      proposalReason = 'outbid';
+    }
     due.competitorBidSol = competitor || null;
     due.ownBidSol = own || null;
-    due.outbid = proposed !== null && proposed > own;
+    due.outbid = Boolean(data.topOwn && competitor > own);
+    due.proposalReason = proposalReason;
     due.proposedBidSol = proposed !== null && proposed <= Number(due.maxBidSol) ? Number(proposed.toFixed(9)) : null;
-    due.status = proposed === null ? 'watching' : (proposed <= Number(due.maxBidSol) ? 'outbid-proposal' : 'max-bid-reached');
+    due.status = proposed === null ? 'watching' : (proposed > Number(due.maxBidSol) ? 'max-bid-reached' : (proposalReason === 'initial-bid' ? 'initial-bid-proposal' : 'outbid-proposal'));
     due.lastCheckedAt = new Date().toISOString();
     due.lastError = null;
     tensorWatchLastCycleAt = due.lastCheckedAt;
