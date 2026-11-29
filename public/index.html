@@ -21,7 +21,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 
 .traitBidSettings{margin:0 14px 14px;padding:14px;border:1px solid #25445f;border-radius:12px;background:linear-gradient(145deg,#0d1b2b,#0a1421)}.traitBidSettings h3{font-size:13px;margin:0 0 5px;color:#dff8ff}.traitBidSettings .bidHelp{font-size:10px;color:var(--muted);line-height:1.5;margin-bottom:12px}.bidFields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.bidField label{display:block;font-size:10px;color:#9bb1cb;margin-bottom:6px}.bidField input,.bidField select{width:100%;min-width:0;background:#08111d;border:1px solid #29425d;color:var(--text);padding:10px;border-radius:8px;outline:none}.bidExposure{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid #20334d;font-size:11px;color:#9bb1cb}.bidExposure strong{color:var(--cyan);font-size:13px}.bidReadOnly{margin-top:10px;font-size:10px;color:#d8bd84;line-height:1.5}@media(max-width:700px){.traitBidSettings{margin:0 9px 10px}.bidFields{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body><main>
-<header class="header"><div class="brand"><div class="logo">✦</div><div><h1>Solana NFT Market Pulse</h1><div class="sub">Live collections ranked by real marketplace sales</div></div></div><div class="headerRight"><span class="pill"><i class="liveDot"></i>READ ONLY · LIVE DATA</span><div class="walletBox"><div class="walletActions"><button class="walletBtn phantomBtn" id="connectPhantom" type="button">Connect Phantom</button><button class="walletBtn solflareBtn" id="connectSolflare" type="button">Connect Solflare</button></div><div class="walletConnected" id="walletConnected" hidden><div class="walletIdentity"><span class="walletDot"></span><span id="walletName">Wallet</span><strong id="walletAddress">—</strong></div><div class="walletBalance"><span id="walletBalance">Balance loading…</span><button class="walletDisconnect" id="disconnectWallet" type="button">Disconnect</button></div></div><div class="walletStatus" id="walletStatus" role="status" aria-live="polite">Connect a wallet to view its public address and SOL balance. No transactions.</div></div></div></header>
+<header class="header"><div class="brand"><div class="logo">✦</div><div><h1>Solana NFT Market Pulse</h1><div class="sub">Live collections ranked by real marketplace sales</div></div></div><div class="headerRight"><span class="pill"><i class="liveDot"></i>READ ONLY · LIVE DATA</span><div class="walletBox"><div class="walletActions"><button class="walletBtn phantomBtn" id="connectPhantom" type="button">Connect Phantom</button><button class="walletBtn solflareBtn" id="connectSolflare" type="button">Connect Solflare</button></div><div class="walletConnected" id="walletConnected" hidden><div class="walletIdentity"><span class="walletDot"></span><span id="walletName">Wallet</span><strong id="walletAddress">—</strong></div><div class="walletBalance"><span id="walletBalance">Balance loading…</span><button class="walletDisconnect" id="disconnectWallet" type="button">Disconnect</button></div></div><div class="walletStatus" id="walletStatus" role="status" aria-live="polite">Connect a wallet to view its public address and SOL balance. No transactions.</div><div id="botWalletStatus" style="max-width:390px;color:#8fcde0;font-size:10px;text-align:right;line-height:1.6;margin-top:3px">Bot fee wallet and Tensor Shared Escrow: checking…</div></div></div></header>
 <section class="stats"><div class="stat"><div class="statLabel">Active collections</div><div class="statValue" id="activeCount">—</div><div class="statHint">Collections with verified collection identity</div></div><div class="stat"><div class="statLabel">Recent sales</div><div class="statValue" id="salesCount">—</div><div class="statHint">Decoded Magic Eden trades</div></div><div class="stat"><div class="statLabel">SOL volume</div><div class="statValue" id="volumeSol">—</div><div class="statHint">SOL-denominated sale amounts only</div></div><div class="stat"><div class="statLabel">Data sources</div><div class="statValue" style="font-size:17px">3 APIs</div><div class="statHint">Magic Eden + Solana RPC + QuickNode DAS</div></div></section>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
 <div class="layout"><section class="panel"><div class="sectionHead"><h2>Collections</h2><span id="collectionCount">Loading…</span></div><div id="collections" class="collectionGrid"><div class="empty">Fetching live collection activity…</div></div><div id="allNotice" class="notice hidden"></div></section>
@@ -36,7 +36,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <div class="traitActions"><button id="clearTraitFilters" class="traitClear" type="button" disabled>Clear traits</button><span id="traitSelectionCount" class="traitResultsMeta">No traits selected</span></div>
 <div id="traitNotice" class="traitNotice hidden">Only currently active Magic Eden listings can be checked here. Unlisted NFTs are not included. This feature does not place bids or sign wallet transactions.</div>
 
-<div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label for="traitNftQty">NFT quantity</label><input id="traitNftQty" type="number" min="1" step="1" value="1"></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Preview only. Frequency is a preferred setting, not an active polling loop. Actual bid execution requires supported Magic Eden instruction access and your explicit wallet approval.</div></div>
+<div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidIncrement">Outbid increment (SOL)</label><input id="traitBidIncrement" type="number" min="0.001" step="0.001" value="0.01"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label>Target quantity</label><div id="traitNftQty" style="padding:10px;border:1px solid var(--line);border-radius:8px;color:var(--cyan)">All matching NFTs</div></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Read-only 24/7 watch queue. The worker checks on-chain bids and calculates proposals only; it never signs or sends a bid. Polling is rate-limited to at least 30 seconds per NFT.</div><div class="bidField" style="margin-top:10px"><label for="tensorWatchToken">Bot control token (same value as Railway TENSOR_BOT_CONTROL_TOKEN)</label><input id="tensorWatchToken" type="password" autocomplete="off" placeholder="Enter control token"></div><div class="traitActions" style="padding:10px 0 0"><button id="addAllToWatchlist" class="traitApply" type="button" disabled>Add all scanned NFTs to Watchlist</button><button id="refreshTensorWatchlist" class="traitClear" type="button">Refresh Watchlist</button><span id="tensorWatchStatus" class="traitResultsMeta">Checking persistent watchlist storage…</span></div><div id="tensorWatchItems" class="traitResultsMeta"></div></div>
 <div id="traitResultsMeta" class="traitResultsMeta"></div>
 <div id="traitResults" class="listingGrid"><div class="empty">Trait matches will appear here.</div></div>
 <div class="traitActions" style="padding-top:12px"><button id="scanTraitAssets" class="traitApply" type="button" disabled>Scan Full Collection</button><span id="traitAssetStatus" class="traitResultsMeta">Full inventory scan includes listed and unlisted collection assets when indexed by DAS.</span></div>
@@ -45,7 +45,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 </section>
 <section class="panel" style="margin-top:15px"><div class="sectionHead"><h2>New Solana Mints · Unverified Launches</h2><span id="launchStatus">Checking free Solana RPC…</span></div><div id="launchNotice" class="notice hidden"></div><div id="launchGrid" class="launchGrid"><div class="empty">Scanning recent Solana NFT program transactions…</div></div></section>
 <section id="detail" class="panel detail hidden"><div class="detailTop"><div class="avatar" id="detailAvatar">NFT</div><div><h2 id="detailName">Collection</h2><div class="muted" id="detailMeta"></div></div><div class="detailActions"><a id="magicLink" class="close" target="_blank" rel="noopener" style="text-decoration:none">Open Collection on Magic Eden ↗</a><button class="close" id="closeDetail">Close</button></div></div><div class="detailTabs"><button class="detailTab active" id="activeListingsTab">Active Listings</button><button class="detailTab" id="recentSalesTab">Recent Sales</button></div><div class="sectionHead"><h2 id="detailTabTitle">Active Listings</h2><span id="listingCount">Loading…</span></div><div id="listings" class="listingGrid"><div class="empty">Loading collection listings from API.SH…</div></div></section>
-<div class="footer">Read-only public market data · Wallet connection only · No transaction signing or purchases · No synthetic sales or listing records</div>
+<div class="footer">Public market data · Connected browser wallet remains read-only · Bot bid controls are simulation-only and never submit transactions · No synthetic sales or listing records</div>
 </main>
 <script>
 let traitFilterTimer=null, traitLoadRequest=0;
@@ -81,6 +81,25 @@ async function refreshWalletBalance(address){
   }catch(error){
     target.textContent='SOL balance unavailable';
     setWalletStatus('Wallet connected · Balance service temporarily unavailable. Your wallet is still connected.');
+  }
+}
+async function refreshBotWalletStatus(){
+  const target=$('botWalletStatus');
+  if(!target)return;
+  try{
+    const response=await fetch('/api/bot/wallet-status',{headers:{'accept':'application/json','cache-control':'no-cache'}});
+    const data=await response.json();
+    if(!response.ok||!data.success||!data.keyValid){
+      target.textContent=data.error||'Bot wallet key is not configured or invalid · Auto-bid OFF';
+      return;
+    }
+    const feeBalance=Number.isFinite(data.walletBalanceSol)?data.walletBalanceSol.toFixed(4)+' SOL':'unavailable';
+    const escrowBalance=Number.isFinite(data.escrowAvailableSol)?data.escrowAvailableSol.toFixed(4)+' SOL':'unavailable';
+    const escrowState=data.escrowInitialized?'ready':'not initialized';
+    target.textContent='Bot fee wallet '+short(data.publicKey)+' · '+feeBalance+' | Tensor Shared Escrow '+escrowBalance+' · '+escrowState+' | AUTO-BID OFF';
+    target.title='Escrow address: '+data.escrowAddress+' · Displayed escrow available balance excludes the rent-exempt reserve.';
+  }catch(error){
+    target.textContent='Bot wallet / Tensor escrow status temporarily unavailable · AUTO-BID OFF';
   }
 }
 async function connectWallet(name){
@@ -286,13 +305,42 @@ async function applyTraitFilters(){
  }catch(error){if(request===traitRequestId){$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}}
  finally{if(request===traitRequestId)updateTraitSelectionUi();}
 }
+
+async function refreshTensorWatchlist(){
+ const status=$('tensorWatchStatus'),list=$('tensorWatchItems');
+ try{
+  const response=await fetch('/api/bot/watchlist',{cache:'no-store'}),data=await response.json();
+  if(!response.ok||!data.success)throw new Error(data.error||'Watchlist status unavailable');
+  status.textContent=data.storageReady?'Persistent worker ready · '+data.count+' NFTs queued · poll gap '+(data.pollGapMs/1000)+'s':'Paused · Railway persistent Volume at /data is required before queue activation.';
+  list.innerHTML=(data.items||[]).map(item=>'<div style="padding:5px 0;border-top:1px solid #20334d">'+escapeHtml(short(item.mint))+' · '+escapeHtml(item.status)+' · competitor '+(item.competitorBidSol??'—')+' SOL · proposal '+(item.proposedBidSol??'—')+' SOL</div>').join('');
+ }catch(error){status.textContent=error.message;}
+}
+async function addTraitAssetsToWatchlist(){
+ const token=$('tensorWatchToken').value.trim();
+ const mints=[...new Set(traitAssetMatches.map(item=>String(item.mint||item.id||'').trim()).filter(Boolean))];
+ if(!token){$('tensorWatchStatus').textContent='Enter the control token configured in Railway Variables first.';return;}
+ if(!mints.length){$('tensorWatchStatus').textContent='Scan the full collection first; no matching NFTs are loaded.';return;}
+ const minBidSol=Number($('traitMinBid').value),maxBidSol=Number($('traitMaxBid').value),incrementSol=Number($('traitBidIncrement').value);
+ if(!(minBidSol>0&&maxBidSol>=minBidSol&&incrementSol>0)){$('tensorWatchStatus').textContent='Check minimum, maximum and increment settings.';return;}
+ const button=$('addAllToWatchlist');button.disabled=true;button.textContent='Adding…';
+ try{
+  const response=await fetch('/api/bot/watchlist',{method:'POST',headers:{'content-type':'application/json','x-bot-control-token':token},body:JSON.stringify({mints,collection:traitCollectionSymbol,minBidSol,maxBidSol,incrementSol,pollIntervalMs:Number($('traitBidFrequency').value)})});
+  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not add watchlist');
+  $('tensorWatchStatus').textContent=data.added+' NFTs added · '+data.count+' total. Read-only monitoring only.';
+  await refreshTensorWatchlist();
+ }catch(error){$('tensorWatchStatus').textContent=error.message;}
+ finally{button.disabled=false;button.textContent='Add all scanned NFTs to Watchlist';}
+}
+document.addEventListener('DOMContentLoaded',()=>{ $('addAllToWatchlist')?.addEventListener('click',addTraitAssetsToWatchlist); $('refreshTensorWatchlist')?.addEventListener('click',refreshTensorWatchlist); refreshTensorWatchlist(); });
 function renderTraitAssets(){
  const grid=$('traitAssetResults');
+ if($('addAllToWatchlist'))$('addAllToWatchlist').disabled=!traitAssetMatches.length;
  grid.innerHTML=traitAssetMatches.length?traitAssetMatches.map(item=>{
   const mint=item.mint||item.id||'',attrs=Array.isArray(item.attributes)?item.attributes.map(x=>(x.trait_type||x.traitType)+': '+(x.value??'')).join(' · '):'';
   const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
-  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · bid not placed</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
+  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · no bid sent</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(mint?'<button type="button" class="traitApply checkTensorBids" data-mint="'+escapeHtml(mint)+'" style="margin-top:8px">Check Tensor bids</button><button type="button" class="traitApply simulateTensorBid" data-mint="'+escapeHtml(mint)+'" style="margin:8px 0 0 6px">Simulate Tensor bid</button>':'')+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
  }).join(''):'<div class="empty">No matching NFTs found in this DAS inventory page.</div>';
+ updateTraitBidEstimate();
 }
 async function scanTraitAssets(){
  const groups=selectedTraitGroups();if(!traitCollectionSymbol||!groups.length)return;
@@ -317,17 +365,59 @@ async function scanTraitAssets(){
  }finally{if(request===traitAssetRequestId)button.disabled=!selectedTraitGroups().length||traitAssetDone;}
 }
 $('scanTraitAssets').addEventListener('click',scanTraitAssets);
+$('traitAssetResults').addEventListener('click',async event=>{
+ const checkButton=event.target.closest('.checkTensorBids');
+ if(checkButton){
+  const mint=checkButton.dataset.mint;if(!mint)return;
+  checkButton.disabled=true;checkButton.textContent='Checking…';
+  try{
+   const response=await fetch('/api/bot/asset-bids?mint='+encodeURIComponent(mint),{headers:{'accept':'application/json','cache-control':'no-cache'}});
+   const data=await response.json();
+   if(!response.ok||!data.success)throw new Error(data.error||'Tensor bid scan failed');
+   const competitor=Number(data.topCompetitor?.amountSol||0),own=Number(data.topOwn?.amountSol||0);
+   const increment=Math.max(0,Number($('traitBidIncrement').value)||0.01);
+   const max=Math.max(0,Number($('traitMaxBid').value)||0);
+   let message='Tensor bids: '+data.bidCount+' active SOL bid(s). ';
+   if(!data.topOwn)message+='No existing bid from this bot wallet was found.';
+   else if(!data.topCompetitor||competitor<=own)message+='Bot is not currently outbid.';
+   else{
+    const next=competitor+increment;
+    message+=next<=max?'Bot is outbid. Proposed next bid: '+next.toFixed(4)+' SOL (simulation only).':'Bot is outbid, but next bid '+next.toFixed(4)+' SOL exceeds maximum '+max.toFixed(4)+' SOL.';
+   }
+   $('traitAssetStatus').textContent=message+' No transaction sent.';
+   checkButton.textContent='Bid book checked';
+  }catch(error){
+   $('traitAssetStatus').textContent=error.message+' · no transaction sent';
+   checkButton.textContent='Retry bid check';
+  }finally{checkButton.disabled=false;}
+  return;
+ }
+ const button=event.target.closest('.simulateTensorBid');if(!button)return;
+ const mint=button.dataset.mint;if(!mint)return;
+ button.disabled=true;button.textContent='Simulating…';
+ try{
+  const amountSol=Number($('traitMinBid').value)||0;
+  const response=await fetch('/api/bot/simulate-bid',{method:'POST',headers:{'content-type':'application/json','accept':'application/json'},body:JSON.stringify({mint,amountSol})});
+  const data=await response.json();
+  $('traitAssetStatus').textContent=data.success?'Simulation passed · '+data.bidSol+' SOL · no transaction sent':(data.error||'Simulation failed · no transaction sent');
+  if(data.logs?.length)$('traitAssetStatus').title=data.logs.slice(-8).join('\n');
+  button.textContent=data.success?'Simulation passed':'Simulation failed';
+ }catch(error){$('traitAssetStatus').textContent='Simulation request failed · no transaction sent';button.textContent='Retry simulation';}
+ finally{button.disabled=false;}
+});
 function scheduleTraitFilterSearch(){
  if(traitFilterTimer)clearTimeout(traitFilterTimer);
  traitFilterTimer=setTimeout(()=>{if(selectedTraitGroups().length)applyTraitFilters();else{$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>'; }},350);
 }
 function updateTraitBidEstimate(){
- const min=Math.max(0,Number($('traitMinBid').value)||0),max=Math.max(0,Number($('traitMaxBid').value)||0),qty=Math.max(1,Math.floor(Number($('traitNftQty').value)||1));
+ const min=Math.max(0,Number($('traitMinBid').value)||0),max=Math.max(0,Number($('traitMaxBid').value)||0),qty=traitAssetMatches.length;
  $('traitMinExposure').textContent=(min*qty).toFixed(4)+' SOL';
  $('traitMaxExposure').textContent=(max*qty).toFixed(4)+' SOL';
  $('traitMaxBid').setCustomValidity(max<min?'Maximum bid must be at least the minimum bid.':'');
+ const increment=Math.max(0,Number($('traitBidIncrement').value)||0);
+ $('traitBidIncrement').setCustomValidity(increment<=0?'Outbid increment must be greater than zero.':'');
 }
-['traitMinBid','traitMaxBid','traitNftQty','traitBidFrequency'].forEach(id=>$(id).addEventListener('input',updateTraitBidEstimate));
+['traitMinBid','traitMaxBid','traitBidIncrement','traitBidFrequency'].forEach(id=>$(id).addEventListener('input',updateTraitBidEstimate));
 $('traitBidFrequency').addEventListener('change',updateTraitBidEstimate);
 updateTraitBidEstimate();
 function clearTraitFilters(){
@@ -480,8 +570,9 @@ async function openCollection(collectionId){
 
 $('activeListingsTab').addEventListener('click',()=>setDetailTab('listings'));$('recentSalesTab').addEventListener('click',()=>setDetailTab('sales'));$('search').addEventListener('input',renderCollections);$('refresh').addEventListener('click',loadMarket);$('closeDetail').addEventListener('click',()=>$('detail').classList.add('hidden'));
 document.querySelectorAll('[data-min]').forEach(btn=>btn.addEventListener('click',()=>{selectedMinutes=Number(btn.dataset.min);document.querySelectorAll('[data-min]').forEach(x=>x.classList.toggle('active',x===btn));loadMarket()}));
-loadMarket();loadLaunches();loadArbitrage();
+loadMarket();loadLaunches();loadArbitrage();refreshBotWalletStatus();
 setInterval(()=>{if(!document.hidden)loadMarket({silent:true});},15000);
 setInterval(()=>{if(!document.hidden)loadLaunches();},60000);
 setInterval(()=>{if(!document.hidden)loadArbitrage();},30000);
+setInterval(()=>{if(!document.hidden)refreshBotWalletStatus();},15000);
 </script></body></html>

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const app = express();
+app.use(express.json({ limit:'1mb' }));
 const server = http.createServer(app);
 const PORT = process.env.PORT || 8080;
 const API_SH_KEY = process.env.API_SH_KEY;
@@ -13,6 +14,7 @@ const BITQUERY_CLIENT_SECRET = process.env.BITQUERY_CLIENT_SECRET;
 const BITQUERY_TOKEN_URL = 'https://oauth2.bitquery.io/oauth2/token';
 const BITQUERY_GRAPHQL_URL = 'https://streaming.bitquery.io/graphql';
 const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
+const TENSOR_BOT_PRIVATE_KEY = process.env.TENSOR_BOT_PRIVATE_KEY;
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 let magicEdenQueue = Promise.resolve();
 let magicEdenLastRequestAt = 0;
@@ -1633,6 +1635,510 @@ app.get('/api/wallet/balance', async (req, res) => {
   }
 });
 
+
+function loadTensorBotKeypair() {
+  if (!TENSOR_BOT_PRIVATE_KEY) {
+    const error = new Error('TENSOR_BOT_PRIVATE_KEY is not configured');
+    error.code = 'BOT_KEY_MISSING';
+    throw error;
+  }
+  const raw = TENSOR_BOT_PRIVATE_KEY.trim();
+  let secret;
+  if (raw.startsWith('[')) {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.some(x => !Number.isInteger(x) || x < 0 || x > 255)) {
+      throw new Error('Bot key JSON must be a byte array');
+    }
+    secret = Uint8Array.from(parsed);
+  } else {
+    const bs58 = require('bs58');
+    secret = bs58.decode(raw);
+  }
+  const { Keypair } = require('@solana/web3.js');
+  return Keypair.fromSecretKey(secret);
+}
+
+// Validates the Railway-held key without returning or logging secret material.
+// This endpoint is read-only: it does not sign, submit, or cancel transactions.
+app.get('/api/bot/wallet-status', async (req, res) => {
+  try {
+    const keypair = loadTensorBotKeypair();
+    const publicKey = keypair.publicKey.toBase58();
+    const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const rpcCall = async (method, params) => {
+      const response = await fetch(rpcUrl, {
+        method:'POST',
+        headers:{'content-type':'application/json','accept':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0',id:'tensor-bot-status-'+method,method,params}),
+        signal:AbortSignal.timeout(12000)
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.error) throw new Error(payload.error?.message || 'Solana RPC request failed');
+      return payload.result;
+    };
+
+    let walletBalanceSol = null;
+    let walletBalanceLamports = null;
+    let balanceSource = QUICKNODE_RPC_URL ? 'configured RPC' : 'Solana public RPC';
+    try {
+      const walletBalance = await rpcCall('getBalance',[publicKey,{commitment:'confirmed'}]);
+      if (Number.isFinite(walletBalance?.value)) {
+        walletBalanceLamports = walletBalance.value;
+        walletBalanceSol = walletBalance.value / 1e9;
+      }
+    } catch (_) {}
+
+    const { PublicKey } = require('@solana/web3.js');
+    const escrowProgram = new PublicKey('TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN');
+    const [tswapPda] = PublicKey.findProgramAddressSync([], escrowProgram);
+    const [marginPda] = PublicKey.findProgramAddressSync([
+      Buffer.from('margin'),
+      tswapPda.toBuffer(),
+      keypair.publicKey.toBuffer(),
+      Buffer.from([0,0])
+    ], escrowProgram);
+
+    let escrowInitialized = false;
+    let escrowBalanceSol = null;
+    let escrowAvailableSol = null;
+    let escrowAddress = marginPda.toBase58();
+    try {
+      const [accountInfo, rentReserve] = await Promise.all([
+        rpcCall('getAccountInfo',[escrowAddress,{encoding:'base64',commitment:'confirmed'}]),
+        rpcCall('getMinimumBalanceForRentExemption',[143,{commitment:'confirmed'}])
+      ]);
+      const account = accountInfo?.value;
+      const accountDataLength = Array.isArray(account?.data) && account.data[0]
+        ? Buffer.from(account.data[0],'base64').length : 0;
+      escrowInitialized = Boolean(account && account.owner === escrowProgram.toBase58() && accountDataLength === 143);
+      if (escrowInitialized && Number.isFinite(account.lamports) && Number.isFinite(rentReserve)) {
+        const availableLamports = Math.max(0, account.lamports - rentReserve);
+        escrowBalanceSol = account.lamports / 1e9;
+        escrowAvailableSol = availableLamports / 1e9;
+      } else if (!account) {
+        escrowBalanceSol = 0;
+        escrowAvailableSol = 0;
+      }
+    } catch (_) {}
+
+    res.set('Cache-Control','no-store');
+    res.json({
+      success:true,
+      configured:true,
+      keyValid:true,
+      network:'mainnet-beta',
+      publicKey,
+      walletBalanceSol,
+      walletBalanceLamports,
+      balanceSource,
+      escrowProgram:escrowProgram.toBase58(),
+      escrowAddress,
+      escrowInitialized,
+      escrowBalanceSol,
+      escrowAvailableSol,
+      escrowBalanceIncludesRentReserve:true,
+      signingEnabled:false,
+      autoBidEnabled:false,
+      emergencyStop:true,
+      note:'Read-only readiness check. Fee-wallet SOL and Tensor Shared Escrow are reported separately. No transaction has been signed or sent.'
+    });
+  } catch (error) {
+    res.set('Cache-Control','no-store');
+    res.status(200).json({
+      success:false,
+      configured:Boolean(TENSOR_BOT_PRIVATE_KEY),
+      keyValid:false,
+      signingEnabled:false,
+      autoBidEnabled:false,
+      emergencyStop:true,
+      error:error.code === 'BOT_KEY_MISSING' ? 'Bot wallet key is not configured' : 'Bot wallet key format is invalid or unsupported'
+    });
+  }
+});
+
+// Build and simulate one Tensor shared-escrow NFT bid. This route NEVER submits it.
+app.post('/api/bot/simulate-bid', async (req, res) => {
+  try {
+    const mint = String(req.body?.mint || '').trim();
+    const amountSol = Number(req.body?.amountSol);
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+      return res.status(400).json({ success:false, error:'A valid NFT mint address is required' });
+    }
+    if (!Number.isFinite(amountSol) || amountSol <= 0 || amountSol > 1000) {
+      return res.status(400).json({ success:false, error:'Bid amount must be a positive SOL amount' });
+    }
+
+    const keypair = loadTensorBotKeypair();
+    const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const { Connection, PublicKey, Transaction, TransactionInstruction } = require('@solana/web3.js');
+    const [web3, marketplace, escrow] = await Promise.all([
+      import('@solana/web3js-v2'),
+      import('@tensor-foundation/marketplace'),
+      import('@tensor-foundation/escrow')
+    ]);
+    const owner = await web3.createKeyPairSignerFromBytes(
+      new Uint8Array(keypair.secretKey),
+      false
+    );
+    const mintAddress = web3.address(mint);
+    const [marginAccount] = await escrow.findMarginAccountPda({
+      tswap: web3.address('TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN'),
+      owner: owner.address,
+      marginNr: 0
+    });
+
+    const connection = new Connection(rpcUrl, 'confirmed');
+    const [feeBalance, marginInfo] = await Promise.all([
+      connection.getBalance(keypair.publicKey, 'confirmed'),
+      connection.getAccountInfo(new PublicKey(marginAccount), 'confirmed')
+    ]);
+    if (!marginInfo || marginInfo.owner.toBase58() !== 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN') {
+      return res.status(409).json({ success:false, error:'Tensor Shared Escrow account is not initialized for this bot wallet', marginAccount });
+    }
+    if (marginInfo.data.length !== 143) {
+      return res.status(409).json({ success:false, error:'Tensor Shared Escrow account has an unexpected layout', marginAccount });
+    }
+    const rentReserve = await connection.getMinimumBalanceForRentExemption(143, 'confirmed');
+    const escrowAvailableLamports = Math.max(0, marginInfo.lamports - rentReserve);
+    const amountLamports = BigInt(Math.round(amountSol * 1e9));
+    if (BigInt(escrowAvailableLamports) < amountLamports) {
+      return res.status(409).json({
+        success:false,
+        error:'Tensor Shared Escrow available balance is below this bid amount',
+        escrowAvailableSol:escrowAvailableLamports / 1e9,
+        requestedBidSol:amountSol
+      });
+    }
+    if (feeBalance < 10000) {
+      return res.status(409).json({ success:false, error:'Bot main wallet needs SOL for transaction fees', feeWalletSol:feeBalance / 1e9 });
+    }
+
+    const bidIx = await marketplace.getBidInstructionAsync({
+      owner,
+      amount:amountLamports,
+      target:marketplace.Target.AssetId,
+      targetId:mintAddress,
+      sharedEscrow:marginAccount
+    });
+    const keys = (bidIx.accounts || []).map(meta => {
+      const role = Number(meta.role);
+      return {
+        pubkey:new PublicKey(meta.address),
+        isSigner:role === 2 || role === 3,
+        isWritable:role === 1 || role === 3
+      };
+    });
+    const legacyIx = new TransactionInstruction({
+      programId:new PublicKey(bidIx.programAddress),
+      keys,
+      data:Buffer.from(bidIx.data)
+    });
+    const latest = await connection.getLatestBlockhash('confirmed');
+    const transaction = new Transaction({
+      feePayer:keypair.publicKey,
+      recentBlockhash:latest.blockhash
+    }).add(legacyIx);
+    const simulation = await connection.simulateTransaction(transaction,[keypair]);
+    res.set('Cache-Control','no-store');
+    res.json({
+      success:!simulation.value.err,
+      simulated:true,
+      submitted:false,
+      network:'mainnet-beta',
+      mint,
+      bidSol:amountSol,
+      feeWalletSol:feeBalance / 1e9,
+      escrowAvailableSol:escrowAvailableLamports / 1e9,
+      marginAccount,
+      unitsConsumed:simulation.value.unitsConsumed ?? null,
+      error:simulation.value.err,
+      logs:simulation.value.logs || [],
+      note:'Tensor shared-escrow bid instruction was simulated only. No transaction was sent and no bid was placed.'
+    });
+  } catch (error) {
+    console.error('Tensor bid simulation failed:', error.message);
+    res.set('Cache-Control','no-store');
+    res.status(200).json({
+      success:false,
+      simulated:false,
+      submitted:false,
+      error:'Tensor bid simulation failed. No transaction was sent.'
+    });
+  }
+});
+
+ 
+// Read-only Tensor single-asset bid book. BidState layout and offsets are
+// pinned to Tensor's generated account schema (426 bytes; targetId at byte 75).
+// This route never signs or submits a transaction.
+app.get('/api/bot/asset-bids', async (req, res) => {
+  const mint = String(req.query.mint || '').trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+    return res.status(400).json({ success:false, error:'A valid NFT mint address is required' });
+  }
+  try {
+    const { Connection, PublicKey } = require('@solana/web3.js');
+    const rpcUrl = 'https://api.mainnet-beta.solana.com'; // free public RPC; do not consume QuickNode credits
+    const connection = new Connection(rpcUrl, 'confirmed');
+    const programId = new PublicKey('TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp');
+    const accounts = await connection.getProgramAccounts(programId, {
+      commitment:'confirmed',
+      encoding:'base64',
+      filters:[
+        { dataSize:426 },
+        { memcmp:{ offset:75, bytes:mint } }
+      ]
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const bids = [];
+    for (const entry of accounts) {
+      const data = Buffer.from(entry.account.data);
+      if (data.length !== 426 || data.subarray(0,8).toString('hex') !== '9bc50561bd3c08b7') continue;
+      const owner = new PublicKey(data.subarray(10,42)).toBase58();
+      const bidId = new PublicKey(data.subarray(42,74)).toBase58();
+      const target = data.readUInt8(74);
+      if (target !== 0) continue; // only individual AssetId bids
+      let offset = 107;
+      const fieldTag = data.readUInt8(offset++);
+      if (fieldTag === 1) offset++; else if (fieldTag !== 0) continue;
+      const fieldIdTag = data.readUInt8(offset++);
+      if (fieldIdTag === 1) offset += 32; else if (fieldIdTag !== 0) continue;
+      const quantity = data.readUInt32LE(offset); offset += 4;
+      const filledQuantity = data.readUInt32LE(offset); offset += 4;
+      const amountLamports = data.readBigUInt64LE(offset); offset += 8;
+      const currencyTag = data.readUInt8(offset++);
+      if (currencyTag === 1) offset += 32;
+      else if (currencyTag !== 0) continue;
+      const expiry = Number(data.readBigInt64LE(offset)); offset += 8;
+      const privateTakerTag = data.readUInt8(offset++);
+      if (privateTakerTag === 1) offset += 32;
+      else if (privateTakerTag !== 0) continue;
+      const makerBrokerTag = data.readUInt8(offset++);
+      if (makerBrokerTag === 1) offset += 32;
+      else if (makerBrokerTag !== 0) continue;
+      const marginTag = data.readUInt8(offset++);
+      if (marginTag === 1) offset += 32;
+      else if (marginTag !== 0) continue;
+      // Currency=None is the native SOL denomination for Tensor bids.
+      const currencyIsSol = currencyTag === 0;
+      if (!currencyIsSol || (expiry > 0 && expiry <= now) || filledQuantity >= quantity) continue;
+      bids.push({
+        owner,
+        bidId,
+        amountLamports:amountLamports.toString(),
+        amountSol:Number(amountLamports) / 1e9,
+        quantity,
+        filledQuantity,
+        expiry
+      });
+    }
+    bids.sort((a,b) => b.amountLamports === a.amountLamports ? 0 : (BigInt(a.amountLamports) > BigInt(b.amountLamports) ? -1 : 1));
+    let botPublicKey = null;
+    try { botPublicKey = loadTensorBotKeypair().publicKey.toBase58(); } catch (_) {}
+    const ownBids = botPublicKey ? bids.filter(b => b.owner === botPublicKey) : [];
+    const competitorBids = bids.filter(b => b.owner !== botPublicKey);
+    const topCompetitor = competitorBids[0] || null;
+    const topOwn = ownBids[0] || null;
+    res.set('Cache-Control','no-store');
+    res.json({
+      success:true,
+      network:'mainnet-beta',
+      mint,
+      source:'Tensor Marketplace on-chain BidState accounts via configured Solana RPC',
+      bidCount:bids.length,
+      topCompetitor,
+      topOwn,
+      bids:bids.slice(0,50),
+      note:'Read-only on-chain snapshot. Expired, filled, non-SOL and collection-wide bids are excluded. No transaction was signed or sent.'
+    });
+  } catch (error) {
+    console.error('Tensor asset bid scan failed:', error.message);
+    res.set('Cache-Control','no-store');
+    res.status(502).json({
+      success:false,
+      error:'Tensor bid book could not be read from the configured RPC. No transaction was sent.'
+    });
+  }
+});
+
+ 
+// Persistent Tensor watch queue. Deliberately gated until a Railway Volume
+// is mounted at /data and TENSOR_WATCHLIST_STORAGE_READY=true.
+const TENSOR_WATCHLIST_FILE = process.env.TENSOR_WATCHLIST_PATH || '/data/tensor-watchlist.json';
+const TENSOR_WATCHLIST_STORAGE_READY = process.env.TENSOR_WATCHLIST_STORAGE_READY === 'true';
+let tensorWatchQueue = [];
+let tensorWatchWorkerBusy = false;
+let tensorWatchWorkerTimer = null;
+let tensorWatchLastCycleAt = null;
+let tensorWatchLastError = null;
+const TENSOR_WATCH_POLL_GAP_MS = 2000;
+
+function readTensorWatchQueue() {
+  if (!TENSOR_WATCHLIST_STORAGE_READY) return [];
+  try {
+    if (!fs.existsSync(TENSOR_WATCHLIST_FILE)) {
+      fs.mkdirSync(path.dirname(TENSOR_WATCHLIST_FILE), { recursive:true });
+      fs.writeFileSync(TENSOR_WATCHLIST_FILE, JSON.stringify({ version:1, items:[] }, null, 2), { mode:0o600 });
+    }
+    const parsed = JSON.parse(fs.readFileSync(TENSOR_WATCHLIST_FILE, 'utf8'));
+    return Array.isArray(parsed.items) ? parsed.items : [];
+  } catch (error) {
+    tensorWatchLastError = 'Persistent watchlist storage is unavailable: ' + error.message;
+    return [];
+  }
+}
+function writeTensorWatchQueue(items) {
+  if (!TENSOR_WATCHLIST_STORAGE_READY) throw new Error('Persistent watchlist is disabled until a Railway Volume is mounted at /data and TENSOR_WATCHLIST_STORAGE_READY=true.');
+  const dir = path.dirname(TENSOR_WATCHLIST_FILE);
+  fs.mkdirSync(dir, { recursive:true });
+  const temp = TENSOR_WATCHLIST_FILE + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify({ version:1, updatedAt:new Date().toISOString(), items }, null, 2), { mode:0o600 });
+  fs.renameSync(temp, TENSOR_WATCHLIST_FILE);
+  tensorWatchQueue = items;
+}
+function publicTensorWatchItem(item) {
+  return {
+    mint:item.mint,
+    collection:item.collection || null,
+    minBidSol:item.minBidSol,
+    maxBidSol:item.maxBidSol,
+    incrementSol:item.incrementSol,
+    pollIntervalMs:item.pollIntervalMs,
+    enabled:item.enabled !== false,
+    status:item.status || 'queued',
+    lastCheckedAt:item.lastCheckedAt || null,
+    lastError:item.lastError || null,
+    competitorBidSol:item.competitorBidSol ?? null,
+    ownBidSol:item.ownBidSol ?? null,
+    proposedBidSol:item.proposedBidSol ?? null,
+    outbid:item.outbid === true
+  };
+}
+app.get('/api/bot/watchlist', (req,res) => {
+  res.set('Cache-Control','no-store');
+  res.json({
+    success:true,
+    storageReady:TENSOR_WATCHLIST_STORAGE_READY,
+    workerRunning:TENSOR_WATCHLIST_STORAGE_READY,
+    lastCycleAt:tensorWatchLastCycleAt,
+    lastError:tensorWatchLastError,
+    pollGapMs:TENSOR_WATCH_POLL_GAP_MS,
+    count:tensorWatchQueue.length,
+    items:tensorWatchQueue.map(publicTensorWatchItem),
+    note:TENSOR_WATCHLIST_STORAGE_READY ? 'Persistent read-only monitor. It never signs or sends bids.' : 'Attach a persistent Railway Volume at /data before enabling the 24/7 watch queue.'
+  });
+});
+app.post('/api/bot/watchlist', (req,res) => {
+  try {
+    if (!TENSOR_WATCHLIST_STORAGE_READY) throw new Error('Persistent watchlist is disabled until a Railway Volume is mounted at /data and TENSOR_WATCHLIST_STORAGE_READY=true.');
+    const token = String(req.get('x-bot-control-token') || '');
+    if (!process.env.TENSOR_BOT_CONTROL_TOKEN || token !== process.env.TENSOR_BOT_CONTROL_TOKEN) {
+      return res.status(401).json({ success:false, error:'Bot control token is missing or invalid.' });
+    }
+    const mints = Array.isArray(req.body?.mints) ? req.body.mints : [];
+    if (!mints.length || mints.length > 1000) throw new Error('Provide between 1 and 1000 NFT mint addresses.');
+    const minBidSol = Number(req.body.minBidSol);
+    const maxBidSol = Number(req.body.maxBidSol);
+    const incrementSol = Number(req.body.incrementSol ?? 0.01);
+    const pollIntervalMs = Math.max(30000, Math.min(3600000, Number(req.body.pollIntervalMs) || 60000));
+    if (!Number.isFinite(minBidSol) || minBidSol <= 0 || !Number.isFinite(maxBidSol) || maxBidSol < minBidSol || !Number.isFinite(incrementSol) || incrementSol <= 0) {
+      throw new Error('Invalid min/max bid or outbid increment.');
+    }
+    const byMint = new Map(tensorWatchQueue.map(item => [item.mint,item]));
+    let added = 0;
+    for (const raw of mints) {
+      const mint = String(raw || '').trim();
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) continue;
+      if (byMint.has(mint)) continue;
+      if (byMint.size >= 1000) break;
+      byMint.set(mint,{
+        mint,
+        collection:String(req.body.collection || '').slice(0,80),
+        minBidSol,maxBidSol,incrementSol,pollIntervalMs,
+        enabled:true,status:'queued',createdAt:new Date().toISOString(),
+        lastCheckedAt:null,lastError:null,competitorBidSol:null,ownBidSol:null,proposedBidSol:null,outbid:false
+      });
+      added++;
+    }
+    const items = Array.from(byMint.values());
+    writeTensorWatchQueue(items);
+    res.status(200).json({ success:true, added, count:items.length, note:'Added to persistent read-only monitoring. No bid transaction was sent.' });
+  } catch (error) {
+    res.status(400).json({ success:false, error:error.message });
+  }
+});
+app.delete('/api/bot/watchlist/:mint', (req,res) => {
+  try {
+    if (!TENSOR_WATCHLIST_STORAGE_READY) throw new Error('Persistent watchlist storage is not ready.');
+    const token = String(req.get('x-bot-control-token') || '');
+    if (!process.env.TENSOR_BOT_CONTROL_TOKEN || token !== process.env.TENSOR_BOT_CONTROL_TOKEN) {
+      return res.status(401).json({ success:false, error:'Bot control token is missing or invalid.' });
+    }
+    const mint = String(req.params.mint || '');
+    const items = tensorWatchQueue.filter(item => item.mint !== mint);
+    writeTensorWatchQueue(items);
+    res.json({ success:true, removed:tensorWatchQueue.length-items.length, count:items.length });
+  } catch (error) {
+    res.status(400).json({ success:false, error:error.message });
+  }
+});
+async function runTensorWatchWorkerOnce() {
+  if (!TENSOR_WATCHLIST_STORAGE_READY || tensorWatchWorkerBusy || !tensorWatchQueue.length) return;
+  tensorWatchWorkerBusy = true;
+  try {
+    const now = Date.now();
+    const due = tensorWatchQueue.find(item => item.enabled !== false &&
+      (!item.lastCheckedAt || now - Date.parse(item.lastCheckedAt) >= Math.max(30000, Number(item.pollIntervalMs)||60000)));
+    if (!due) return;
+    const response = await fetch('http://127.0.0.1:' + PORT + '/api/bot/asset-bids?mint=' + encodeURIComponent(due.mint), {
+      headers:{ accept:'application/json', 'cache-control':'no-cache' },
+      signal:AbortSignal.timeout(20000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) throw new Error(data.error || 'Tensor bid-book read failed');
+    const competitor = Number(data.topCompetitor?.amountSol || 0);
+    const own = Number(data.topOwn?.amountSol || 0);
+    let proposed = null;
+    let proposalReason = null;
+    if (!data.topOwn) {
+      proposed = competitor > 0 ? Math.max(Number(due.minBidSol), competitor + Number(due.incrementSol)) : Number(due.minBidSol);
+      proposalReason = 'initial-bid';
+    } else if (competitor > own) {
+      proposed = competitor + Number(due.incrementSol);
+      proposalReason = 'outbid';
+    }
+    due.competitorBidSol = competitor || null;
+    due.ownBidSol = own || null;
+    due.outbid = Boolean(data.topOwn && competitor > own);
+    due.proposalReason = proposalReason;
+    due.proposedBidSol = proposed !== null && proposed <= Number(due.maxBidSol) ? Number(proposed.toFixed(9)) : null;
+    due.status = proposed === null ? 'watching' : (proposed > Number(due.maxBidSol) ? 'max-bid-reached' : (proposalReason === 'initial-bid' ? 'initial-bid-proposal' : 'outbid-proposal'));
+    due.lastCheckedAt = new Date().toISOString();
+    due.lastError = null;
+    tensorWatchLastCycleAt = due.lastCheckedAt;
+    writeTensorWatchQueue(tensorWatchQueue);
+  } catch (error) {
+    tensorWatchLastError = error.message;
+    const first = tensorWatchQueue.find(item => item.enabled !== false && (!item.lastError || item.status !== 'error'));
+    if (first) {
+      first.status = 'error';
+      first.lastError = error.message;
+      first.lastCheckedAt = new Date().toISOString();
+      try { writeTensorWatchQueue(tensorWatchQueue); } catch (_) {}
+    }
+  } finally {
+    tensorWatchWorkerBusy = false;
+  }
+}
+function scheduleTensorWatchWorker() {
+  if (tensorWatchWorkerTimer) clearTimeout(tensorWatchWorkerTimer);
+  tensorWatchWorkerTimer = setTimeout(async () => {
+    await runTensorWatchWorkerOnce();
+    scheduleTensorWatchWorker();
+  }, TENSOR_WATCH_POLL_GAP_MS);
+  if (typeof tensorWatchWorkerTimer.unref === 'function') tensorWatchWorkerTimer.unref();
+}
+
 app.get('/api/config', (req, res) => {
   res.json({
     provider: 'Magic Eden public API + Solana public RPC',
@@ -1689,4 +2195,11 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   console.log('Sales feed: continuous scan of the full Magic Eden public collection directory and recent collection activities.');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
+  tensorWatchQueue = readTensorWatchQueue();
+  if (TENSOR_WATCHLIST_STORAGE_READY) {
+    console.log('Tensor watch worker enabled: persistent read-only monitoring; live bid execution remains disabled.');
+    scheduleTensorWatchWorker();
+  } else {
+    console.log('Tensor watch worker paused: attach persistent Railway Volume at /data and set TENSOR_WATCHLIST_STORAGE_READY=true.');
+  }
 });
