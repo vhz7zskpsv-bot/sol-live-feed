@@ -310,7 +310,7 @@ function renderTraitAssets(){
  grid.innerHTML=traitAssetMatches.length?traitAssetMatches.map(item=>{
   const mint=item.mint||item.id||'',attrs=Array.isArray(item.attributes)?item.attributes.map(x=>(x.trait_type||x.traitType)+': '+(x.value??'')).join(' · '):'';
   const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
-  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · no bid sent</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(mint?'<button type="button" class="traitApply simulateTensorBid" data-mint="'+escapeHtml(mint)+'" style="margin-top:8px">Simulate Tensor bid</button>':'')+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
+  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · no bid sent</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(mint?'<button type="button" class="traitApply checkTensorBids" data-mint="'+escapeHtml(mint)+'" style="margin-top:8px">Check Tensor bids</button><button type="button" class="traitApply simulateTensorBid" data-mint="'+escapeHtml(mint)+'" style="margin:8px 0 0 6px">Simulate Tensor bid</button>':'')+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
  }).join(''):'<div class="empty">No matching NFTs found in this DAS inventory page.</div>';
  updateTraitBidEstimate();
 }
@@ -338,6 +338,32 @@ async function scanTraitAssets(){
 }
 $('scanTraitAssets').addEventListener('click',scanTraitAssets);
 $('traitAssetResults').addEventListener('click',async event=>{
+ const checkButton=event.target.closest('.checkTensorBids');
+ if(checkButton){
+  const mint=checkButton.dataset.mint;if(!mint)return;
+  checkButton.disabled=true;checkButton.textContent='Checking…';
+  try{
+   const response=await fetch('/api/bot/asset-bids?mint='+encodeURIComponent(mint),{headers:{'accept':'application/json','cache-control':'no-cache'}});
+   const data=await response.json();
+   if(!response.ok||!data.success)throw new Error(data.error||'Tensor bid scan failed');
+   const competitor=Number(data.topCompetitor?.amountSol||0),own=Number(data.topOwn?.amountSol||0);
+   const increment=Math.max(0,Number($('traitBidIncrement').value)||0.01);
+   const max=Math.max(0,Number($('traitMaxBid').value)||0);
+   let message='Tensor bids: '+data.bidCount+' active SOL bid(s). ';
+   if(!data.topOwn)message+='No existing bid from this bot wallet was found.';
+   else if(!data.topCompetitor||competitor<=own)message+='Bot is not currently outbid.';
+   else{
+    const next=competitor+increment;
+    message+=next<=max?'Bot is outbid. Proposed next bid: '+next.toFixed(4)+' SOL (simulation only).':'Bot is outbid, but next bid '+next.toFixed(4)+' SOL exceeds maximum '+max.toFixed(4)+' SOL.';
+   }
+   $('traitAssetStatus').textContent=message+' No transaction sent.';
+   checkButton.textContent='Bid book checked';
+  }catch(error){
+   $('traitAssetStatus').textContent=error.message+' · no transaction sent';
+   checkButton.textContent='Retry bid check';
+  }finally{checkButton.disabled=false;}
+  return;
+ }
  const button=event.target.closest('.simulateTensorBid');if(!button)return;
  const mint=button.dataset.mint;if(!mint)return;
  button.disabled=true;button.textContent='Simulating…';
