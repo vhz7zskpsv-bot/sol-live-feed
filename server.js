@@ -1867,6 +1867,100 @@ app.post('/api/bot/simulate-bid', async (req, res) => {
   }
 });
 
+ 
+// Read-only Tensor single-asset bid book. BidState layout and offsets are
+// pinned to Tensor's generated account schema (426 bytes; targetId at byte 75).
+// This route never signs or submits a transaction.
+app.get('/api/bot/asset-bids', async (req, res) => {
+  const mint = String(req.query.mint || '').trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+    return res.status(400).json({ success:false, error:'A valid NFT mint address is required' });
+  }
+  try {
+    const { Connection, PublicKey } = require('@solana/web3.js');
+    const rpcUrl = QUICKNODE_RPC_URL || SOLANA_PUBLIC_RPC_URL;
+    const connection = new Connection(rpcUrl, 'confirmed');
+    const programId = new PublicKey('TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp');
+    const accounts = await connection.getProgramAccounts(programId, {
+      commitment:'confirmed',
+      encoding:'base64',
+      filters:[
+        { dataSize:426 },
+        { memcmp:{ offset:75, bytes:mint } }
+      ]
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const bids = [];
+    for (const entry of accounts) {
+      const data = Buffer.from(entry.account.data);
+      if (data.length !== 426 || data.subarray(0,8).toString('hex') !== '9bc50561bd3c08b7') continue;
+      const owner = new PublicKey(data.subarray(10,42)).toBase58();
+      const bidId = new PublicKey(data.subarray(42,74)).toBase58();
+      const target = data.readUInt8(74);
+      if (target !== 0) continue; // only individual AssetId bids
+      let offset = 107;
+      const fieldTag = data.readUInt8(offset++);
+      if (fieldTag === 1) offset++; else if (fieldTag !== 0) continue;
+      const fieldIdTag = data.readUInt8(offset++);
+      if (fieldIdTag === 1) offset += 32; else if (fieldIdTag !== 0) continue;
+      const quantity = data.readUInt32LE(offset); offset += 4;
+      const filledQuantity = data.readUInt32LE(offset); offset += 4;
+      const amountLamports = data.readBigUInt64LE(offset); offset += 8;
+      const currencyTag = data.readUInt8(offset++);
+      if (currencyTag === 1) offset += 32;
+      else if (currencyTag !== 0) continue;
+      const expiry = Number(data.readBigInt64LE(offset)); offset += 8;
+      const privateTakerTag = data.readUInt8(offset++);
+      if (privateTakerTag === 1) offset += 32;
+      else if (privateTakerTag !== 0) continue;
+      const makerBrokerTag = data.readUInt8(offset++);
+      if (makerBrokerTag === 1) offset += 32;
+      else if (makerBrokerTag !== 0) continue;
+      const marginTag = data.readUInt8(offset++);
+      if (marginTag === 1) offset += 32;
+      else if (marginTag !== 0) continue;
+      // Currency=None is the native SOL denomination for Tensor bids.
+      const currencyIsSol = data.readUInt8(107 + (fieldTag === 1 ? 1 : 0) + 1 + (fieldIdTag === 1 ? 32 : 0) + 4 + 4 + 8) === 0;
+      if (!currencyIsSol || (expiry > 0 && expiry <= now) || filledQuantity >= quantity) continue;
+      bids.push({
+        owner,
+        bidId,
+        amountLamports:amountLamports.toString(),
+        amountSol:Number(amountLamports) / 1e9,
+        quantity,
+        filledQuantity,
+        expiry
+      });
+    }
+    bids.sort((a,b) => b.amountLamports === a.amountLamports ? 0 : (BigInt(a.amountLamports) > BigInt(b.amountLamports) ? -1 : 1));
+    let botPublicKey = null;
+    try { botPublicKey = loadTensorBotKeypair().publicKey.toBase58(); } catch (_) {}
+    const ownBids = botPublicKey ? bids.filter(b => b.owner === botPublicKey) : [];
+    const competitorBids = bids.filter(b => b.owner !== botPublicKey);
+    const topCompetitor = competitorBids[0] || null;
+    const topOwn = ownBids[0] || null;
+    res.set('Cache-Control','no-store');
+    res.json({
+      success:true,
+      network:'mainnet-beta',
+      mint,
+      source:'Tensor Marketplace on-chain BidState accounts via configured Solana RPC',
+      bidCount:bids.length,
+      topCompetitor,
+      topOwn,
+      bids:bids.slice(0,50),
+      note:'Read-only on-chain snapshot. Expired, filled, non-SOL and collection-wide bids are excluded. No transaction was signed or sent.'
+    });
+  } catch (error) {
+    console.error('Tensor asset bid scan failed:', error.message);
+    res.set('Cache-Control','no-store');
+    res.status(502).json({
+      success:false,
+      error:'Tensor bid book could not be read from the configured RPC. No transaction was sent.'
+    });
+  }
+});
+
 app.get('/api/config', (req, res) => {
   res.json({
     provider: 'Magic Eden public API + Solana public RPC',
