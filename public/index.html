@@ -578,8 +578,26 @@ async function loadDirectoryPage(){
   results.innerHTML=data.items.length?data.items.map(item=>{
    const avatar=item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div class="directoryAvatar">'+escapeHtml((item.symbol||'NFT').slice(0,3))+'</div>';
    const href='https://magiceden.io/marketplace/'+encodeURIComponent(item.symbol||'');
-   return '<article class="directoryItem">'+avatar+'<div class="directoryInfo"><div class="directoryName">'+escapeHtml(item.name||item.symbol)+'</div><div class="directorySymbol">'+escapeHtml(item.symbol||'')+(item.verified?' · Verified':'')+'</div><div class="directoryFloor">Floor '+money(item.floorPrice)+' SOL · Listed '+money(item.listedCount)+'</div></div><a href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:11px">Open ↗</a></article>';
+   return '<article class="directoryItem" data-directory-symbol="'+escapeHtml(item.symbol||'')+'" tabindex="0" role="button" aria-label="Open '+escapeHtml(item.name||item.symbol)+' details">'+avatar+'<div class="directoryInfo"><div class="directoryName">'+escapeHtml(item.name||item.symbol)+'</div><div class="directorySymbol">'+escapeHtml(item.symbol||'')+(item.verified?' · Verified':'')+'</div><div class="directoryFloor">Floor '+money(item.floorPrice)+' SOL · Listed '+money(item.listedCount)+'</div></div><a href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:11px">Magic Eden ↗</a></article>';
   }).join(''):'<div class="empty">No collections match this search.</div>';
+  results.querySelectorAll('.directoryItem[data-directory-symbol]').forEach(el=>{
+   const openDetails=()=>{
+    const item=data.items.find(x=>String(x.symbol||'')===el.dataset.directorySymbol);
+    if(!item)return;
+    const collection={id:'directory:'+String(item.symbol),symbol:item.symbol,magicEdenSymbol:item.symbol,
+     name:item.name||item.symbol,image:item.image||null,floorPrice:item.floorPrice??null,
+     listedCount:item.listedCount??null,verified:Boolean(item.verified),salesCount:0,volumeSol:0};
+    const existing=allCollections.find(x=>x.id===collection.id);
+    if(existing)Object.assign(existing,collection);else allCollections.unshift(collection);
+    setAppTab('collections');
+    openCollection(collection.id);
+   };
+   el.addEventListener('click',event=>{if(event.target.closest('a'))return;openDetails();});
+   el.addEventListener('keydown',event=>{
+    if(event.target.closest('a'))return;
+    if(event.key==='Enter'||event.key===' '){event.preventDefault();openDetails();}
+   });
+  });
  }catch(error){results.innerHTML='<div class="empty">Could not load directory: '+escapeHtml(error.message)+'</div>'}
 }
 
