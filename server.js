@@ -1145,12 +1145,6 @@ async function scanMagicEdenCollection(collection) {
         enqueueArbitrageListing(item, collection);
       }
       if (rows.length < MAGIC_EDEN_ACTIVITY_PAGE_SIZE) break;
-      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-      const pageTimes = rows.map(item => normalizeMagicEdenActivityTime(
-        item.blockTime ?? item.block_time ?? item.blocktime ?? item.time ??
-        item.createdAt ?? item.created_at ?? item.timestamp ?? item.ts ?? null
-      )).filter(Boolean).map(value => new Date(value).getTime());
-      if (pageTimes.length && Math.min(...pageTimes) < cutoff) break;
       if (page === MAGIC_EDEN_ACTIVITY_MAX_PAGES - 1) {
         magicEdenScanner.activityPaginationTruncated++;
         console.warn('Magic Eden activity pagination cap reached for', symbol);
