@@ -36,7 +36,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <div class="traitActions"><button id="clearTraitFilters" class="traitClear" type="button" disabled>Clear traits</button><span id="traitSelectionCount" class="traitResultsMeta">No traits selected</span></div>
 <div id="traitNotice" class="traitNotice hidden">Only currently active Magic Eden listings can be checked here. Unlisted NFTs are not included. This feature does not place bids or sign wallet transactions.</div>
 
-<div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label for="traitNftQty">NFT quantity</label><input id="traitNftQty" type="number" min="1" step="1" value="1"></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Preview only. Frequency is a preferred setting, not an active polling loop. Actual bid execution requires supported Magic Eden instruction access and your explicit wallet approval.</div></div>
+<div class="traitBidSettings" id="traitBidSettings"><h3>Bid Settings · Preview</h3><div class="bidHelp">Set your intended bid range, check frequency and target quantity. Values are saved in this page only; no bids are sent.</div><div class="bidFields"><div class="bidField"><label for="traitMinBid">Minimum bid (SOL)</label><input id="traitMinBid" type="number" min="0" step="0.001" value="0.05"></div><div class="bidField"><label for="traitMaxBid">Maximum bid (SOL)</label><input id="traitMaxBid" type="number" min="0" step="0.001" value="0.5"></div><div class="bidField"><label for="traitBidFrequency">Bid frequency</label><select id="traitBidFrequency"><option value="500">0.5 second</option><option value="60000">1 minute</option><option value="300000">5 minutes</option><option value="600000">10 minutes</option></select></div><div class="bidField"><label>Target quantity</label><div id="traitNftQty" style="padding:10px;border:1px solid var(--line);border-radius:8px;color:var(--cyan)">All matching NFTs</div></div></div><div class="bidExposure"><span>Min. total: <strong id="traitMinExposure">0.05 SOL</strong></span><span>Max. total reserve: <strong id="traitMaxExposure">0.5 SOL</strong></span></div><div class="bidReadOnly">Tensor Shared Escrow simulation only. Live bids and automatic rebidding remain disabled until transaction execution and cancellation are verified.</div></div>
 <div id="traitResultsMeta" class="traitResultsMeta"></div>
 <div id="traitResults" class="listingGrid"><div class="empty">Trait matches will appear here.</div></div>
 <div class="traitActions" style="padding-top:12px"><button id="scanTraitAssets" class="traitApply" type="button" disabled>Scan Full Collection</button><span id="traitAssetStatus" class="traitResultsMeta">Full inventory scan includes listed and unlisted collection assets when indexed by DAS.</span></div>
@@ -310,7 +310,7 @@ function renderTraitAssets(){
  grid.innerHTML=traitAssetMatches.length?traitAssetMatches.map(item=>{
   const mint=item.mint||item.id||'',attrs=Array.isArray(item.attributes)?item.attributes.map(x=>(x.trait_type||x.traitType)+': '+(x.value??'')).join(' · '):'';
   const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
-  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · bid not placed</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
+  return '<article class="listing">'+(item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>')+'<div class="listingBody"><div class="listingName">'+escapeHtml(item.name||'Solana NFT')+'</div><div class="listingPrice">Collection asset · no bid sent</div><div class="listingMint">'+escapeHtml(attrs||short(mint))+'</div>'+(mint?'<button type="button" class="traitApply simulateTensorBid" data-mint="'+escapeHtml(mint)+'" style="margin-top:8px">Simulate Tensor bid</button>':'')+(href?'<a class="listingMint" style="display:block;color:var(--cyan);margin-top:7px" href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer">Open NFT on Magic Eden ↗</a>':'')+'</div></article>';
  }).join(''):'<div class="empty">No matching NFTs found in this DAS inventory page.</div>';
 }
 async function scanTraitAssets(){
@@ -336,17 +336,31 @@ async function scanTraitAssets(){
  }finally{if(request===traitAssetRequestId)button.disabled=!selectedTraitGroups().length||traitAssetDone;}
 }
 $('scanTraitAssets').addEventListener('click',scanTraitAssets);
+$('traitAssetResults').addEventListener('click',async event=>{
+ const button=event.target.closest('.simulateTensorBid');if(!button)return;
+ const mint=button.dataset.mint;if(!mint)return;
+ button.disabled=true;button.textContent='Simulating…';
+ try{
+  const amountSol=Number($('traitMinBid').value)||0;
+  const response=await fetch('/api/bot/simulate-bid',{method:'POST',headers:{'content-type':'application/json','accept':'application/json'},body:JSON.stringify({mint,amountSol})});
+  const data=await response.json();
+  $('traitAssetStatus').textContent=data.success?'Simulation passed · '+data.bidSol+' SOL · no transaction sent':(data.error||'Simulation failed · no transaction sent');
+  if(data.logs?.length)$('traitAssetStatus').title=data.logs.slice(-8).join('\n');
+  button.textContent=data.success?'Simulation passed':'Simulation failed';
+ }catch(error){$('traitAssetStatus').textContent='Simulation request failed · no transaction sent';button.textContent='Retry simulation';}
+ finally{button.disabled=false;}
+});
 function scheduleTraitFilterSearch(){
  if(traitFilterTimer)clearTimeout(traitFilterTimer);
  traitFilterTimer=setTimeout(()=>{if(selectedTraitGroups().length)applyTraitFilters();else{$('traitResultsMeta').textContent='';$('traitResults').innerHTML='<div class="empty">Select trait values to preview matching listings.</div>'; }},350);
 }
 function updateTraitBidEstimate(){
- const min=Math.max(0,Number($('traitMinBid').value)||0),max=Math.max(0,Number($('traitMaxBid').value)||0),qty=Math.max(1,Math.floor(Number($('traitNftQty').value)||1));
+ const min=Math.max(0,Number($('traitMinBid').value)||0),max=Math.max(0,Number($('traitMaxBid').value)||0),qty=traitAssetMatches.length;
  $('traitMinExposure').textContent=(min*qty).toFixed(4)+' SOL';
  $('traitMaxExposure').textContent=(max*qty).toFixed(4)+' SOL';
  $('traitMaxBid').setCustomValidity(max<min?'Maximum bid must be at least the minimum bid.':'');
 }
-['traitMinBid','traitMaxBid','traitNftQty','traitBidFrequency'].forEach(id=>$(id).addEventListener('input',updateTraitBidEstimate));
+['traitMinBid','traitMaxBid','traitBidFrequency'].forEach(id=>$(id).addEventListener('input',updateTraitBidEstimate));
 $('traitBidFrequency').addEventListener('change',updateTraitBidEstimate);
 updateTraitBidEstimate();
 function clearTraitFilters(){
