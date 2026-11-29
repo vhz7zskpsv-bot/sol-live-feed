@@ -17,8 +17,10 @@ const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 let magicEdenQueue = Promise.resolve();
 let magicEdenLastRequestAt = 0;
 let magicEdenActiveRequests = 0;
-const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 600;
-const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 4;
+// One shared, conservative request lane for both the hot and full-directory
+// scanners. This stays well below Magic Eden's published per-key request ceiling.
+const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 1000;
+const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 1;
 let bitqueryToken = null;
 let bitqueryTokenExpiresAt = 0;
 
@@ -489,10 +491,7 @@ function normalizeCollection(x) {
     verified: x.isVerified ?? x.verified ?? false, collectionAddress, raw: x };
 }
 async function magicEdenGet(path, query = {}) {
-  // Schedule request starts at a safe 100 requests/minute (below Magic Eden's
-  // documented 120 QPM ceiling), while allowing a small bounded number of
-  // in-flight requests. The old queue serialized network completion as well as
-  // request starts, so slow responses unnecessarily stalled every scanner.
+  // Reserve a single global request slot shared by both background scanners.
   const scheduled = magicEdenQueue.then(async () => {
     while (magicEdenActiveRequests >= MAGIC_EDEN_MAX_CONCURRENT_REQUESTS) {
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -507,11 +506,48 @@ async function magicEdenGet(path, query = {}) {
 
   try {
     const url = new URL(MAGIC_EDEN_API_BASE + path);
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && String(value).length) url.searchParams.set(key, String(value));
-    const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) { const error = new Error(body?.error || body?.message || 'Magic Eden returned HTTP ' + response.status); error.status = response.status; throw error; }
-    return body;
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null && String(value).length) url.searchParams.set(key, String(value));
+    }
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const response = await fetch(url, {
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(15000)
+        });
+        const body = await response.json().catch(() => ({}));
+        if (response.ok) return body;
+
+        const error = new Error(body?.error || body?.message || 'Magic Eden returned HTTP ' + response.status);
+        error.status = response.status;
+        if (response.status !== 429 && response.status < 500) throw error;
+        if (attempt === 3) throw error;
+
+        const retryAfterHeader = response.headers.get('retry-after');
+        const retryAfterSeconds = retryAfterHeader && Number.isFinite(Number(retryAfterHeader))
+          ? Number(retryAfterHeader) : null;
+        const retryAfterDate = retryAfterHeader && retryAfterSeconds === null
+          ? Date.parse(retryAfterHeader) : NaN;
+        const retryAfterMs = retryAfterSeconds !== null
+          ? retryAfterSeconds * 1000
+          : (Number.isFinite(retryAfterDate) ? Math.max(0, retryAfterDate - Date.now()) : 0);
+        const backoffMs = Math.min(30000, Math.max(retryAfterMs, 1500 * (2 ** attempt)));
+        console.warn('Magic Eden rate/server limit; retrying request', {
+          path, status: response.status, attempt: attempt + 1, backoffMs
+        });
+        await new Promise(resolve => setTimeout(resolve, backoffMs));
+      } catch (error) {
+        if (error.status && error.status !== 429 && error.status < 500) throw error;
+        if (attempt === 3) throw error;
+        const backoffMs = Math.min(30000, 1500 * (2 ** attempt));
+        console.warn('Magic Eden request failed; retrying', {
+          path, status: error.status || 'network', attempt: attempt + 1, backoffMs
+        });
+        await new Promise(resolve => setTimeout(resolve, backoffMs));
+      }
+    }
+    throw new Error('Magic Eden request exhausted retry attempts');
   } finally {
     magicEdenActiveRequests = Math.max(0, magicEdenActiveRequests - 1);
   }
@@ -1081,28 +1117,54 @@ function recordMagicEdenActivitySale(item, collection) {
   magicEdenScanner.salesById.set(identity, sale);
 }
 
+const magicEdenCollectionScanAt = new Map();
 async function scanMagicEdenCollection(collection) {
   const symbol = String(collection.symbol || '').trim();
-  if (!symbol) return;
+  if (!symbol) return false;
+  const scanKey = symbol.toLowerCase();
+  const lastScanAt = magicEdenCollectionScanAt.get(scanKey) || 0;
+  // The hot and directory scanners overlap. Avoid fetching the same collection
+  // twice in a short window while keeping failed scans eligible for retry.
+  if (Date.now() - lastScanAt < 45000) return true;
+
+  let succeeded = false;
   try {
-    // Always fetch the newest activity page first. Deep pagination through
-    // busy collections delayed fresh sales by many minutes; historical rows
-    // are retained in the rolling 24h store from earlier scans.
-    const raw = await magicEdenGet('/collections/' + encodeURIComponent(symbol) + '/activities', { offset: 0, limit: 100 });
-    const rows = findListingRows(raw);
-    magicEdenScanner.rawActivityRows += rows.length;
-    for (const item of rows) { recordMagicEdenActivitySale(item, collection); enqueueArbitrageListing(item, collection); }
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    // Read up to three newest pages for busy collections. Stop early when a
+    // page is short or its oldest timestamp is already outside our 24h window.
+    for (let page = 0; page < 3; page++) {
+      const raw = await magicEdenGet(
+        '/collections/' + encodeURIComponent(symbol) + '/activities',
+        { offset: page * 100, limit: 100 }
+      );
+      const rows = findListingRows(raw);
+      magicEdenScanner.rawActivityRows += rows.length;
+      for (const item of rows) {
+        recordMagicEdenActivitySale(item, collection);
+        enqueueArbitrageListing(item, collection);
+      }
+      if (rows.length < 100) break;
+      const rowTimes = rows.map(item => normalizeMagicEdenActivityTime(
+        item.blockTime ?? item.block_time ?? item.blocktime ?? item.time ??
+        item.createdAt ?? item.created_at ?? item.timestamp ?? item.ts ?? null
+      )).filter(Boolean).map(value => new Date(value).getTime());
+      if (rowTimes.length && Math.min(...rowTimes) < cutoff) break;
+    }
+    succeeded = true;
+    magicEdenCollectionScanAt.set(scanKey, Date.now());
   } catch (error) {
     magicEdenScanner.errors.push(symbol + ': ' + error.message);
     if (magicEdenScanner.errors.length > 40) magicEdenScanner.errors.shift();
     console.error('Magic Eden activity lookup failed for', symbol, error.status || 'network', error.message);
   }
+
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   for (const [id, sale] of magicEdenScanner.salesById) {
     if (!sale.time || new Date(sale.time).getTime() < cutoff) magicEdenScanner.salesById.delete(id);
   }
   magicEdenScanner.lastUpdatedAt = new Date().toISOString();
   saveMagicEdenScannerState();
+  return succeeded;
 }
 
 async function runMagicEdenSalesScanner() {
@@ -1155,7 +1217,13 @@ async function runMagicEdenSalesScanner() {
         }
 
         const collection = magicEdenScanner.collections[magicEdenScanner.index];
-        await scanMagicEdenCollection(collection);
+        const scanned = await scanMagicEdenCollection(collection);
+        if (!scanned) {
+          // Keep the cursor on this collection; magicEdenGet has already
+          // performed bounded 429/network retries before this cooldown.
+          await new Promise(resolve => setTimeout(resolve, 15000));
+          continue;
+        }
         magicEdenScanner.lastScannedSymbol = String(collection.symbol || '');
         magicEdenScanner.index++;
         saveMagicEdenScannerState();
