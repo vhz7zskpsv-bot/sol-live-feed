@@ -334,6 +334,7 @@ async function addTraitAssetsToWatchlist(){
 document.addEventListener('DOMContentLoaded',()=>{ $('addAllToWatchlist')?.addEventListener('click',addTraitAssetsToWatchlist); $('refreshTensorWatchlist')?.addEventListener('click',refreshTensorWatchlist); refreshTensorWatchlist(); });
 function renderTraitAssets(){
  const grid=$('traitAssetResults');
+ if($('addAllToWatchlist'))$('addAllToWatchlist').disabled=!traitAssetMatches.length;
  grid.innerHTML=traitAssetMatches.length?traitAssetMatches.map(item=>{
   const mint=item.mint||item.id||'',attrs=Array.isArray(item.attributes)?item.attributes.map(x=>(x.trait_type||x.traitType)+': '+(x.value??'')).join(' · '):'';
   const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
