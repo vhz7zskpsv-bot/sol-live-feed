@@ -1792,7 +1792,7 @@ app.post('/api/bot/simulate-bid', async (req, res) => {
       connection.getBalance(keypair.publicKey, 'confirmed'),
       connection.getAccountInfo(new PublicKey(marginAccount), 'confirmed')
     ]);
-    if (!marginInfo || marginInfo.owner.toBase58() !== 'TSWAPaqyCSx2KABk68Shruf4rp7C7xcNi8hAsbdwmHbN' && marginInfo.owner.toBase58() !== 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN') {
+    if (!marginInfo || marginInfo.owner.toBase58() !== 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN') {
       return res.status(409).json({ success:false, error:'Tensor Shared Escrow account is not initialized for this bot wallet', marginAccount });
     }
     if (marginInfo.data.length !== 143) {
