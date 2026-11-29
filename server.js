@@ -1136,7 +1136,7 @@ async function scanMagicEdenCollection(collection) {
     // 300 rows, and materially reduces the gap between collection refreshes.
     const raw = await magicEdenGet(
       '/collections/' + encodeURIComponent(symbol) + '/activities',
-      { offset: 0, limit: 1000 }
+      { offset: 0, limit: 100 }
     );
     const rows = findListingRows(raw);
     magicEdenScanner.rawActivityRows += rows.length;
