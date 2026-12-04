@@ -554,11 +554,13 @@ async function magicEdenGet(path, query = {}) {
   }
 }
 
+const ARBITRAGE_SCANNER_ENABLED = false; // Paused to conserve Railway resources; sales and directory scanners remain enabled.
 const arbitrageScanner = {
   queue: new Map(), opportunities: new Map(), running: false, scanned: 0,
   checked: 0, errors: 0, lastScanAt: null, lastError: null, dropped: 0
 };
 function enqueueArbitrageListing(item, collection) {
+  if (!ARBITRAGE_SCANNER_ENABLED) return;
   const type = String(item?.type || item?.activityType || item?.activity_type || item?.txType || '').toLowerCase().replace(/[^a-z]/g, '');
   if (!['list','listing','listitem','listnft','listnow','listtoken'].includes(type)) return;
   const token = item.token || item.nft || item.item || item.asset || {};
@@ -644,10 +646,10 @@ async function inspectArbitrageMint(candidate) {
   });
 }
 async function runArbitrageScanner() {
-  if (arbitrageScanner.running) return;
+  if (!ARBITRAGE_SCANNER_ENABLED || arbitrageScanner.running) return;
   arbitrageScanner.running = true;
   try {
-    while (true) {
+    while (ARBITRAGE_SCANNER_ENABLED) {
       const next = arbitrageScanner.queue.entries().next();
       if (next.done) { await new Promise(resolve=>setTimeout(resolve,5000)); continue; }
       const [mint,candidate] = next.value;
@@ -668,6 +670,7 @@ async function runArbitrageScanner() {
   } finally { arbitrageScanner.running = false; }
 }
 function ensureArbitrageScanner() {
+  if (!ARBITRAGE_SCANNER_ENABLED) return;
   if (!arbitrageScanner.running) runArbitrageScanner().catch(error=>{
     arbitrageScanner.running=false; arbitrageScanner.lastError=error.message;
     console.error('Magic Eden arbitrage scanner stopped:',error.message);
