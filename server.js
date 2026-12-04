@@ -394,6 +394,7 @@ async function scanRecentSolanaMintsFree() {
     try {
       const asset = await quicknodeRpc('getAsset', { id:candidate.id, options:{ showCollectionMetadata:true } });
       if (!asset?.id) continue;
+      if (isPokemonTradingCard(asset)) { pokemonCardsSkipped++; continue; }
       const metadata = asset.content?.metadata || {};
       const files = asset.content?.files || [];
       const file = files.find(x => x.mime?.startsWith('image/')) || files[0];
@@ -410,7 +411,7 @@ async function scanRecentSolanaMintsFree() {
     } catch (error) {
       console.error('QuickNode DAS hydration failed:', candidate.standard, error.status || 'network', error.message);
     }
-    await new Promise(resolve => setTimeout(resolve, 550));
+    await new Promise(resolve => setTimeout(resolve, 400));
   }
   const grouped = new Map();
   for (const asset of assets) {
