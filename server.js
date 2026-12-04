@@ -214,6 +214,7 @@ async function getRecentSolanaMints() {
     try {
       const asset = await quicknodeRpc('getAsset', { id: candidate.id, options: { showCollectionMetadata: true } });
       if (!asset?.id) continue;
+      if (isPokemonTradingCard(asset)) { pokemonCardsSkipped++; continue; }
       const metadata = asset.content?.metadata || {};
       const file = (asset.content?.files || []).find(x => x.mime?.startsWith('image/')) || (asset.content?.files || [])[0];
       const collection = (asset.grouping || []).find(x => x.group_key === 'collection');
@@ -234,7 +235,7 @@ async function getRecentSolanaMints() {
     } catch (error) {
       console.error('QuickNode getAsset hydration failed for', candidate.standard, error.status || 'network', error.message);
     }
-    await new Promise(resolve => setTimeout(resolve, 550));
+    await new Promise(resolve => setTimeout(resolve, 400));
   }
 
   const grouped = new Map();
@@ -307,6 +308,19 @@ function solanaPublicRpc(method, params) {
   return request;
 }
 let launchScanPending = null;
+function isPokemonTradingCard(asset) {
+  const name = String(asset?.content?.metadata?.name || '').toLowerCase();
+  const symbol = String(asset?.content?.metadata?.symbol || '').toLowerCase();
+  const collection = (asset?.grouping || []).find(x => x.group_key === 'collection');
+  const collectionName = String(collection?.collection_metadata?.name || collection?.name || '').toLowerCase();
+  const explicitPokemon = /pok[eé]mon|pokemon\s*(tcg|trading card)/i.test(name + ' ' + symbol + ' ' + collectionName);
+  if (explicitPokemon) return true;
+  const cardContext = /\b(psa\s*\d|bgs\s*\d|cgc\s*\d|1st edition|first edition|black star promo|mega evolution|team rocket|fossil set|jungle set|base set)\b/i.test(name);
+  if (!cardContext) return false;
+  const pokemonNames = /\b(pikachu|charizard|bulbasaur|ivysaur|venusaur|charmander|charmeleon|squirtle|wartortle|blastoise|caterpie|butterfree|weedle|kakuna|beedrill|pidgey|pidgeotto|pidgeot|rattata|raticate|spearow|fearow|ekans|arbok|raichu|sandshrew|sandslash|nidoran|nidorina|nidoqueen|nidorino|nidoking|clefairy|clefable|vulpix|ninetales|jigglypuff|wigglytuff|zubat|golbat|oddish|gloom|vileplume|paras|parasect|venonat|venomoth|diglett|dugtrio|meowth|persian|psyduck|golduck|mankey|primeape|growlithe|arcanine|poliwag|poliwhirl|poliwrath|abra|kadabra|alakazam|machop|machoke|machamp|bellsprout|weepinbell|victreebel|tentacool|tentacruel|geodude|graveler|golem|ponyta|rapidash|slowpoke|slowbro|magnemite|magneton|farfetch|doduo|dodrio|seel|dewgong|grimer|muk|shellder|cloyster|gastly|haunter|gengar|onix|drowzee|hypno|krabby|kingler|voltorb|electrode|exeggcute|exeggutor|cubone|marowak|hitmonlee|hitmonchan|lickitung|koffing|weezing|rhyhorn|rhydon|chansey|tangela|kangaskhan|horsea|seadra|goldeen|seaking|staryu|starmie|mr\.?\s*mime|scyther|jynx|electabuzz|magmar|pinsir|tauros|magikarp|gyarados|lapras|ditto|eevee|vaporeon|jolteon|flareon|porygon|omanyte|omastar|kabuto|kabutops|aerodactyl|snorlax|articuno|zapdos|moltres|dratini|dragonair|dragonite|mewtwo|mew|chikorita|cyndaquil|totodile|lugia|ho-oh|celebi|mudkip|treecko|torchic|rayquaza|gible|lucario|riolu|greninja|mimikyu|rowlet|litten|popplio|sprigatito|fuecoco|quaxly)\b/i;
+  return pokemonNames.test(name);
+}
+
 async function scanRecentSolanaMintsFree() {
   if (launchCache.data && Date.now() - launchCache.at < 45000) return launchCache.data;
   if (!QUICKNODE_RPC_URL) return { configured:false, scannedAt:null, assets:[], collections:[], note:'QuickNode DAS is required to hydrate detected NFT mint IDs. No paid indexer is used for discovery.' };
@@ -320,7 +334,7 @@ async function scanRecentSolanaMintsFree() {
   let signaturesScanned = 0, transactionsRead = 0;
   for (const program of programs) {
     try {
-      const signatures = await solanaPublicRpc('getSignaturesForAddress', [program.id, { limit:5, commitment:'finalized' }]);
+      const signatures = await solanaPublicRpc('getSignaturesForAddress', [program.id, { limit:20, commitment:'finalized' }]);
       signaturesScanned += Array.isArray(signatures) ? signatures.length : 0;
       for (const sig of (signatures || [])) {
         if (sig.err) continue;
@@ -367,14 +381,15 @@ async function scanRecentSolanaMintsFree() {
         } catch (error) {
           console.error('Solana public RPC transaction lookup failed:', error.status || 'network', error.message);
         }
-        await new Promise(resolve => setTimeout(resolve, 350));
+        await new Promise(resolve => setTimeout(resolve, 250));
       }
     } catch (error) {
       console.error('Solana public RPC signature scan failed for', program.standard, error.status || 'network', error.message);
     }
   }
   const assets = [];
-  const discovered = [...candidates.values()].slice(0, 40);
+  const discovered = [...candidates.values()].slice(0, 60);
+  let pokemonCardsSkipped = 0;
   for (const candidate of discovered) {
     try {
       const asset = await quicknodeRpc('getAsset', { id:candidate.id, options:{ showCollectionMetadata:true } });
@@ -411,9 +426,9 @@ async function scanRecentSolanaMintsFree() {
   }
   const data = { configured:true, scannedAt:new Date().toISOString(), assets, collections:[...grouped.values()].filter(group => group.observedMints >= 1).sort((a,b)=>new Date(b.latestMintAt||0)-new Date(a.latestMintAt||0)),
     diagnostics:{ source:'Solana public RPC + QuickNode DAS', signaturesScanned, transactionsRead, uniqueAssetCandidates:candidates.size,
-      hydratedAssets:assets.length, standards:['standard Token Metadata NFTs','MPL Core','compressed NFTs only when the transaction log exposes Leaf asset ID'],
+      hydratedAssets:assets.length, pokemonCardsSkipped, standards:['standard Token Metadata NFTs','MPL Core','compressed NFTs only when the transaction log exposes Leaf asset ID'],
       note:'Free public RPC is rate-limited. Bubblegum cNFT asset IDs are not guaranteed to be present in logs, so cNFT coverage is incomplete.' },
-    note:'Collections with at least 1 successfully detected mint are displayed. Counts are observed in the current scan, not guaranteed total collection supply. Maximum supply is shown only when on-chain metadata publishes it; otherwise it is not disclosed.' };
+    note:'Pokémon trading-card NFTs are filtered out. Discovery now checks more recent transactions across the supported mint programs; free public RPC coverage is still not guaranteed to include every Solana mint. Collections with at least 1 successfully detected mint are displayed. Counts are observed in the current scan, not guaranteed total collection supply. Maximum supply is shown only when on-chain metadata publishes it; otherwise it is not disclosed.' };
   launchCache.at = Date.now(); launchCache.data = data; return data;
 }
 function getRecentSolanaMintsFree() {
