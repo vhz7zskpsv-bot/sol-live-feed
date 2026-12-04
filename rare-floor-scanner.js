@@ -3,6 +3,10 @@
 // Manual-only rare NFT opportunity scan. This module never starts a timer or background worker.
 function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows, marketPriceSol }) {
   const MAX_COLLECTIONS_PER_SCAN = 15;
+  const MIN_OPPORTUNITY_DISCOUNT_PCT = 15;
+  const COMPARABLE_SALE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+  const PREMIUM_SALE_MULTIPLE = 1.5;
+  const NEAR_COLLECTION_FLOOR_MAX_MULTIPLE = 1.10;
   const ATTRIBUTE_CACHE_MS = 6 * 60 * 60 * 1000;
   const LISTING_CACHE_MS = 30 * 1000;
   const ACTIVITY_CACHE_MS = 60 * 1000;
@@ -175,25 +179,49 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
           attr.value.toLowerCase() === rarity.value.toLowerCase());
         if (!matches) continue;
         const key = rarity.traitType.toLowerCase() + ':' + rarity.value.toLowerCase();
-        const old = lastSales.get(key);
-        if (!old || new Date(time) > new Date(old.time)) lastSales.set(key, { price, time });
+        const old = lastSales.get(key) || { latest:null, premium:null };
+        const sale = { price, time };
+        if (!old.latest || new Date(time) > new Date(old.latest.time)) old.latest = sale;
+        if (Date.now() - new Date(time).getTime() <= COMPARABLE_SALE_MAX_AGE_MS &&
+            (!old.premium || price > old.premium.price)) old.premium = sale;
+        lastSales.set(key, old);
       }
     }
 
     return listings.map(item => {
       const key = item.traitType.toLowerCase() + ':' + item.traitValue.toLowerCase();
-      const lastSale = lastSales.get(key) || null;
-      const references = [item.traitFloor, lastSale?.price].filter(value => Number.isFinite(value) && value > 0);
+      const saleStats = lastSales.get(key) || null;
+      const lastSale = saleStats?.latest &&
+        Date.now() - new Date(saleStats.latest.time).getTime() <= COMPARABLE_SALE_MAX_AGE_MS
+        ? saleStats.latest : null;
+      const premiumSale = saleStats?.premium || null;
+      const collectionFloor = numberOrNull(item.collectionFloor);
+      const premiumMultiple = premiumSale && collectionFloor
+        ? premiumSale.price / collectionFloor : null;
+      // A recent premium sale for a rarity is a signal for every NFT in that
+      // rarity group, not only the exact mint that previously sold.
+      const nearFloorPremium = Boolean(premiumSale && premiumMultiple >= PREMIUM_SALE_MULTIPLE &&
+        collectionFloor && item.price <= collectionFloor * NEAR_COLLECTION_FLOOR_MAX_MULTIPLE);
+      const references = [item.traitFloor, lastSale?.price]
+        .filter(value => Number.isFinite(value) && value > 0);
       const referencePrice = references.length ? Math.min(...references) : null;
       const discountPct = referencePrice ? ((referencePrice - item.price) / referencePrice) * 100 : null;
-      const floorClose = item.collectionFloor && item.price <= item.collectionFloor * 1.25;
-      let score = referencePrice ? Math.max(0, Math.min(100, 48 + discountPct * 1.35)) : 0;
-      if (floorClose) score = Math.min(100, score + 8);
+      const discounted = discountPct !== null && discountPct >= MIN_OPPORTUNITY_DISCOUNT_PCT;
+      if (!nearFloorPremium && !discounted) return null;
+      let score = nearFloorPremium
+        ? Math.max(65, Math.min(100, 65 + (premiumMultiple - PREMIUM_SALE_MULTIPLE) * 10))
+        : Math.max(0, Math.min(100, 48 + discountPct * 1.35));
       if (lastSale && Date.now() - new Date(lastSale.time).getTime() <= 7 * 24 * 60 * 60 * 1000) score = Math.min(100, score + 6);
       return { ...item, lastSalePrice:lastSale?.price ?? null, lastSaleAt:lastSale?.time ?? null,
+        premiumSalePrice:premiumSale?.price ?? null, premiumSaleAt:premiumSale?.time ?? null,
+        premiumSaleMultiple:premiumMultiple === null ? null : Number(premiumMultiple.toFixed(2)),
         referencePrice, discountPct:discountPct === null ? null : Number(discountPct.toFixed(1)),
-        opportunityScore:Math.round(score), scoreBasis:referencePrice ? 'Trait floor / last matching sale (conservative lower reference)' : 'Insufficient comparable price data' };
-    });
+        opportunityScore:Math.round(score),
+        opportunityReason:nearFloorPremium ? 'Recent premium sale in this rarity; listing is within 10% of collection floor' : 'Listing is at least 15% below a comparable rarity reference',
+        scoreBasis:nearFloorPremium ? 'Recent rarity premium sale vs current collection floor' :
+          (lastSale && item.traitFloor ? 'Lower of trait floor and recent matching sale' :
+          (lastSale ? 'Recent matching rarity sale' : 'Trait floor')) };
+    }).filter(Boolean);
   }
 
   async function scan({ minPrice, maxPrice }) {
