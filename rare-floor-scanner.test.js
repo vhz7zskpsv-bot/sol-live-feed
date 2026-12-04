@@ -58,7 +58,7 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
 
   assert.equal(calls.length,0,'creating the scanner must not trigger background API calls');
   const result=await scanner.scan({minPrice:0.5,maxPrice:4});
-  assert.equal(result.count,2,'near-floor Legendary should qualify after a recent premium rarity sale, but overpriced listing should not');
+  assert.equal(result.count,2,'near-floor Legendary and discounted Mythic should qualify; listings above 110% of collection floor must not');
   const mythic=result.items.find(item=>item.rarity==='Mythic');
   const nearFloorLegendary=result.items.find(item=>item.name==='Legendary Near Floor');
   assert.ok(mythic);
