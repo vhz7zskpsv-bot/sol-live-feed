@@ -1294,11 +1294,35 @@ async function getMagicEdenSalesSnapshot() {
   loadMagicEdenScannerState();
   ensureMagicEdenSalesScanner();
   const collections = magicEdenScanner.collections;
-  const sales = [...magicEdenScanner.salesById.values()]
+  const magicEdenSales = [...magicEdenScanner.salesById.values()];
+  let bitquerySales = [], bitqueryError = null;
+  // Bitquery is a supplemental global Magic Eden trade feed. Keep it isolated
+  // from the collection-directory scanner and fail open to the existing feed.
+  try {
+    bitquerySales = await getBitquerySalesSnapshot();
+  } catch (error) {
+    bitqueryError = error.message;
+    console.warn('Bitquery supplemental Magic Eden sales feed unavailable:', error.status || 'network', error.message);
+  }
+  const merged = new Map();
+  for (const sale of [...magicEdenSales, ...bitquerySales]) {
+    if (!sale?.time || !Number.isFinite(Date.parse(sale.time))) continue;
+    const mint = sale.mint || '';
+    const signature = sale.signature || '';
+    const identity = signature
+      ? signature + '|' + mint
+      : [mint, sale.time, sale.price ?? '', sale.priceCurrency || ''].join('|');
+    const prior = merged.get(identity);
+    // Prefer the Magic Eden collection-enriched row when both feeds report a trade.
+    if (!prior || (sale.collectionMeta && !prior.collectionMeta)) merged.set(identity, sale);
+  }
+  const sales = [...merged.values()]
     .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
   return {
     sales, collections, errors: [...magicEdenScanner.errors],
-    discoverySource: 'Full Magic Eden public collection directory, scanned continuously in the background',
+    discoverySource: 'Magic Eden collection activity + supplemental Bitquery global Magic Eden trades',
+    bitquerySalesRows: bitquerySales.length,
+    bitqueryError,
     directoryPages: magicEdenScanner.directoryPages,
     directoryCollectionsAvailable: magicEdenScanner.directoryCollectionsAvailable,
     timeRange: '1d',
