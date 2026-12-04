@@ -1,7 +1,7 @@
 'use strict';
 
 // Manual-only rare NFT opportunity scan. This module never starts a timer or background worker.
-function createRareFloorScanner({ magicEdenGet, getGlobalNftSales, findListingRows, marketPriceSol }) {
+function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows, marketPriceSol }) {
   const MAX_COLLECTIONS_PER_SCAN = 15;
   const ATTRIBUTE_CACHE_MS = 6 * 60 * 60 * 1000;
   const LISTING_CACHE_MS = 30 * 1000;
@@ -67,7 +67,8 @@ function createRareFloorScanner({ magicEdenGet, getGlobalNftSales, findListingRo
 
   function isSale(row) {
     const type = String(row?.type || row?.activityType || row?.activity_type || row?.txType || '').toLowerCase().replace(/[^a-z]/g, '');
-    return !type || ['buynow','acceptbid','buy','sale','auctionbuy','sold','purchase','purchasesale'].includes(type);
+    if (!type) return Boolean(row?.buyer && row?.seller && (row?.price !== undefined || row?.amount !== undefined));
+    return ['buynow','acceptbid','buy','sale','auctionbuy','sold','purchase','purchasesale'].includes(type);
   }
 
   function timeOf(row) {
@@ -197,8 +198,9 @@ function createRareFloorScanner({ magicEdenGet, getGlobalNftSales, findListingRo
   async function scan({ minPrice, maxPrice }) {
     if (inFlight) return inFlight;
     inFlight = (async () => {
-      const salesData = await getGlobalNftSales(1440);
-      const candidates = buildCandidates(salesData.sales);
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const recentSales = (getRecentSales() || []).filter(sale => sale?.time && new Date(sale.time).getTime() >= cutoff);
+      const candidates = buildCandidates(recentSales);
       const items = [];
       const errors = [];
       for (const collection of candidates) {
