@@ -11,6 +11,7 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
   const activityCache = new Map();
   const history = [];
   let inFlight = null;
+  let inFlightKey = null;
 
   function rowsFromAttributes(payload) {
     const root = payload && typeof payload === 'object' ? (payload.results || payload.data || payload) : {};
@@ -196,7 +197,12 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
   }
 
   async function scan({ minPrice, maxPrice }) {
-    if (inFlight) return inFlight;
+    const requestKey = String(minPrice) + ':' + String(maxPrice);
+    if (inFlight) {
+      if (inFlightKey === requestKey) return inFlight;
+      throw new Error('A rare floor scan is already running. Please wait for it to finish.');
+    }
+    inFlightKey = requestKey;
     inFlight = (async () => {
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
       const recentSales = (getRecentSales() || []).filter(sale => sale?.time && new Date(sale.time).getTime() >= cutoff);
@@ -216,7 +222,7 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
       const result = {
         scannedAt:new Date().toISOString(), minPrice, maxPrice,
         candidateCollections:candidates.length, collectionLimit:MAX_COLLECTIONS_PER_SCAN,
-        items:unique, count:unique.length, errors,
+        items:unique.slice(0, 200), count:unique.length, truncated:unique.length > 200, errors,
         source:'Magic Eden public API + existing 24h sales snapshot',
         note:candidates.length
           ? 'Manual scan only. Coverage is limited to the ' + candidates.length + ' most active collections with sales in the existing 24-hour scanner snapshot (maximum ' + MAX_COLLECTIONS_PER_SCAN + ' per scan). Collections without recent sales are not included to conserve API requests.'
@@ -228,7 +234,7 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
       return result;
     })();
     try { return await inFlight; }
-    finally { inFlight = null; }
+    finally { inFlight = null; inFlightKey = null; }
   }
 
   return { scan, getHistory:() => history.slice() };
