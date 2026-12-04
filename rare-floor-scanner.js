@@ -1,0 +1,235 @@
+'use strict';
+
+// Manual-only rare NFT opportunity scan. This module never starts a timer or background worker.
+function createRareFloorScanner({ magicEdenGet, getGlobalNftSales, findListingRows, marketPriceSol }) {
+  const MAX_COLLECTIONS_PER_SCAN = 15;
+  const ATTRIBUTE_CACHE_MS = 6 * 60 * 60 * 1000;
+  const LISTING_CACHE_MS = 30 * 1000;
+  const ACTIVITY_CACHE_MS = 60 * 1000;
+  const attributeCache = new Map();
+  const listingCache = new Map();
+  const activityCache = new Map();
+  const history = [];
+  let inFlight = null;
+
+  function rowsFromAttributes(payload) {
+    const root = payload && typeof payload === 'object' ? (payload.results || payload.data || payload) : {};
+    const entries = Array.isArray(root) ? root : [root];
+    return entries.flatMap(entry => {
+      const rows = entry?.availableAttributes || entry?.available_attributes ||
+        entry?.attributes || entry?.traits || [];
+      if (!Array.isArray(rows)) return [];
+      return rows.map(row => {
+        const attr = row?.attribute && typeof row.attribute === 'object' ? row.attribute : row;
+        return {
+          traitType: String(attr?.trait_type ?? attr?.traitType ?? attr?.key ?? '').trim(),
+          value: String(attr?.value ?? '').trim(),
+          count: Number(row?.count ?? row?.total ?? 0) || 0,
+          floor: Number(row?.floor ?? row?.floorPrice ?? row?.floor_price ?? NaN)
+        };
+      }).filter(row => row.traitType && row.value);
+    });
+  }
+
+  function isRarityValue(row) {
+    const value = row.value.toLowerCase();
+    const type = row.traitType.toLowerCase();
+    return /^(mythic|legendary)$/.test(value) ||
+      ((/rarity|tier|rank|class/.test(type)) && /\b(mythic|legendary)\b/.test(value));
+  }
+
+  function rarityLabel(value) {
+    const lower = String(value || '').toLowerCase();
+    if (lower.includes('mythic')) return 'Mythic';
+    if (lower.includes('legendary')) return 'Legendary';
+    return null;
+  }
+
+  function tokenOf(row) {
+    return row?.token || row?.nft || row?.item || row?.asset || row || {};
+  }
+
+  function attributesOf(row) {
+    const token = tokenOf(row);
+    const attrs = token?.attributes || row?.attributes || token?.metadata?.attributes || [];
+    return Array.isArray(attrs) ? attrs.map(attr => ({
+      traitType: String(attr?.trait_type ?? attr?.traitType ?? attr?.attribute ?? '').trim(),
+      value: String(attr?.value ?? '').trim()
+    })) : [];
+  }
+
+  function mintOf(row) {
+    const token = tokenOf(row);
+    const mint = row?.tokenMint || row?.token_mint || row?.mint || row?.mintAddress ||
+      token?.tokenMint || token?.mint || token?.mintAddress || token?.id;
+    return typeof mint === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) ? mint : null;
+  }
+
+  function isSale(row) {
+    const type = String(row?.type || row?.activityType || row?.activity_type || row?.txType || '').toLowerCase().replace(/[^a-z]/g, '');
+    return !type || ['buynow','acceptbid','buy','sale','auctionbuy','sold','purchase','purchasesale'].includes(type);
+  }
+
+  function timeOf(row) {
+    const raw = row?.blockTime ?? row?.block_time ?? row?.time ?? row?.createdAt ?? row?.created_at ?? row?.timestamp ?? null;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const n = Number(raw);
+    const date = Number.isFinite(n) ? new Date(n < 1000000000000 ? n * 1000 : n) : new Date(raw);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+
+  function numberOrNull(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  async function cachedGet(cache, key, ttl, path, query) {
+    const old = cache.get(key);
+    if (old && Date.now() - old.at < ttl) return old.data;
+    const data = await magicEdenGet(path, query);
+    cache.set(key, { at: Date.now(), data });
+    return data;
+  }
+
+  function buildCandidates(sales) {
+    const map = new Map();
+    for (const sale of sales || []) {
+      const symbol = String(sale?.collectionSymbol || sale?.collectionMeta?.collectionSymbol || '').trim();
+      if (!symbol) continue;
+      const key = symbol.toLowerCase();
+      const current = map.get(key) || {
+        symbol,
+        name: sale?.collectionMeta?.name || symbol,
+        image: sale?.collectionMeta?.image || null,
+        floorPrice: numberOrNull(sale?.collectionMeta?.floorPrice),
+        salesCount: 0
+      };
+      current.salesCount++;
+      if (!current.floorPrice) current.floorPrice = numberOrNull(sale?.collectionMeta?.floorPrice);
+      if (!current.image) current.image = sale?.collectionMeta?.image || null;
+      map.set(key, current);
+    }
+    return [...map.values()].sort((a,b) => b.salesCount - a.salesCount).slice(0, MAX_COLLECTIONS_PER_SCAN);
+  }
+
+  async function scanCollection(collection, minPrice, maxPrice) {
+    const symbol = collection.symbol;
+    const attributesPayload = await cachedGet(attributeCache, symbol.toLowerCase(), ATTRIBUTE_CACHE_MS,
+      '/collections/' + encodeURIComponent(symbol) + '/attributes');
+    const rarityRows = rowsFromAttributes(attributesPayload).filter(isRarityValue);
+    if (!rarityRows.length) return [];
+
+    const groups = new Map();
+    for (const row of rarityRows) {
+      const key = row.traitType;
+      if (!groups.has(key)) groups.set(key, []);
+      if (!groups.get(key).some(x => x.value.toLowerCase() === row.value.toLowerCase())) groups.get(key).push(row);
+    }
+
+    const listings = [];
+    for (const [traitType, values] of groups) {
+      const cacheKey = symbol.toLowerCase() + ':' + traitType.toLowerCase() + ':' +
+        values.map(x => x.value.toLowerCase()).sort().join(',');
+      const query = { offset:0, limit:100, sort:'listPrice', sort_direction:'asc', listingAggMode:true,
+        attributes:JSON.stringify([values.map(x => ({ traitType, value:x.value }))]) };
+      const payload = await cachedGet(listingCache, cacheKey, LISTING_CACHE_MS,
+        '/collections/' + encodeURIComponent(symbol) + '/listings', query);
+      for (const row of findListingRows(payload)) {
+        const price = marketPriceSol(row, 'listing');
+        if (price === null || price < minPrice || price > maxPrice) continue;
+        const token = tokenOf(row);
+        const attrs = attributesOf(row);
+        let matched = attrs.find(attr => attr.traitType.toLowerCase() === traitType.toLowerCase() &&
+          values.some(value => value.value.toLowerCase() === attr.value.toLowerCase()));
+        if (!matched && values.length === 1) matched = { traitType, value:values[0].value };
+        if (!matched) continue;
+        const rarity = values.find(value => value.value.toLowerCase() === matched.value.toLowerCase()) || values[0];
+        const mint = mintOf(row);
+        if (!mint) continue;
+        listings.push({
+          mint, symbol, collectionName:collection.name, collectionImage:collection.image,
+          name:token?.name || token?.title || row?.name || row?.title || 'Solana NFT',
+          image:token?.image || token?.imageUrl || token?.imageURI || row?.image || row?.imageUrl || null,
+          price, rarity:rarityLabel(rarity.value), traitType, traitValue:rarity.value,
+          traitFloor:numberOrNull(rarity.floor), collectionFloor:collection.floorPrice,
+          url:'https://magiceden.io/item-details/' + encodeURIComponent(mint)
+        });
+      }
+    }
+
+    if (!listings.length) return [];
+    const activitiesKey = symbol.toLowerCase();
+    const activityPayload = await cachedGet(activityCache, activitiesKey, ACTIVITY_CACHE_MS,
+      '/collections/' + encodeURIComponent(symbol) + '/activities', { offset:0, limit:100 });
+    const activityRows = findListingRows(activityPayload).filter(isSale);
+    const lastSales = new Map();
+    for (const row of activityRows) {
+      const attrs = attributesOf(row);
+      const price = marketPriceSol(row, 'listing');
+      const time = timeOf(row);
+      if (price === null || !time) continue;
+      for (const rarity of rarityRows) {
+        const matches = attrs.some(attr => attr.traitType.toLowerCase() === rarity.traitType.toLowerCase() &&
+          attr.value.toLowerCase() === rarity.value.toLowerCase());
+        if (!matches) continue;
+        const key = rarity.traitType.toLowerCase() + ':' + rarity.value.toLowerCase();
+        const old = lastSales.get(key);
+        if (!old || new Date(time) > new Date(old.time)) lastSales.set(key, { price, time });
+      }
+    }
+
+    return listings.map(item => {
+      const key = item.traitType.toLowerCase() + ':' + item.traitValue.toLowerCase();
+      const lastSale = lastSales.get(key) || null;
+      const references = [item.traitFloor, lastSale?.price].filter(value => Number.isFinite(value) && value > 0);
+      const referencePrice = references.length ? Math.min(...references) : null;
+      const discountPct = referencePrice ? ((referencePrice - item.price) / referencePrice) * 100 : null;
+      const floorClose = item.collectionFloor && item.price <= item.collectionFloor * 1.25;
+      let score = referencePrice ? Math.max(0, Math.min(100, 48 + discountPct * 1.35)) : 0;
+      if (floorClose) score = Math.min(100, score + 8);
+      if (lastSale && Date.now() - new Date(lastSale.time).getTime() <= 7 * 24 * 60 * 60 * 1000) score = Math.min(100, score + 6);
+      return { ...item, lastSalePrice:lastSale?.price ?? null, lastSaleAt:lastSale?.time ?? null,
+        referencePrice, discountPct:discountPct === null ? null : Number(discountPct.toFixed(1)),
+        opportunityScore:Math.round(score), scoreBasis:referencePrice ? 'Trait floor / last matching sale (conservative lower reference)' : 'Insufficient comparable price data' };
+    });
+  }
+
+  async function scan({ minPrice, maxPrice }) {
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      const salesData = await getGlobalNftSales(1440);
+      const candidates = buildCandidates(salesData.sales);
+      const items = [];
+      const errors = [];
+      for (const collection of candidates) {
+        try {
+          const found = await scanCollection(collection, minPrice, maxPrice);
+          items.push(...found);
+        } catch (error) {
+          errors.push({ symbol:collection.symbol, error:error.message });
+        }
+      }
+      const unique = [...new Map(items.map(item => [item.mint, item])).values()]
+        .sort((a,b) => b.opportunityScore - a.opportunityScore || (b.discountPct || -Infinity) - (a.discountPct || -Infinity));
+      const result = {
+        scannedAt:new Date().toISOString(), minPrice, maxPrice,
+        candidateCollections:candidates.length, collectionLimit:MAX_COLLECTIONS_PER_SCAN,
+        items:unique, count:unique.length, errors,
+        source:'Magic Eden public API + existing 24h sales snapshot',
+        note:candidates.length
+          ? 'Manual scan only. Coverage is limited to the ' + candidates.length + ' most active collections with sales in the existing 24-hour scanner snapshot (maximum ' + MAX_COLLECTIONS_PER_SCAN + ' per scan). Collections without recent sales are not included to conserve API requests.'
+          : 'No collection sales with a resolvable Magic Eden symbol were available in the existing 24-hour scanner snapshot. No rarity/listing requests were made.',
+        comparisonNote:'Last matching Mythic/Legendary sale is shown only when Magic Eden activity rows include trait metadata. Otherwise the trait floor is used when available; missing comparisons are left blank, never estimated.'
+      };
+      history.unshift({ scannedAt:result.scannedAt, minPrice, maxPrice, count:result.count, candidateCollections:result.candidateCollections });
+      history.splice(10);
+      return result;
+    })();
+    try { return await inFlight; }
+    finally { inFlight = null; }
+  }
+
+  return { scan, getHistory:() => history.slice() };
+}
+
+module.exports = { createRareFloorScanner };
