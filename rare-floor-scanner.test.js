@@ -17,10 +17,16 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
       { count:2, floor:1.2, attribute:{ trait_type:'Rarity', value:'Mythic' } },
       { count:5, floor:0.9, attribute:{ trait_type:'Rarity', value:'Legendary' } }
     ] } };
-    if (path.endsWith('/listings')) return { results:[{
-      token:{ id:mint, name:'Mythic Test NFT', attributes:[{ trait_type:'Rarity', value:'Mythic' }] },
-      price:0.7, currency:'SOL'
-    }] };
+    if (path.endsWith('/listings')) return { results:[
+      {
+        token:{ id:mint, name:'Mythic Test NFT', attributes:[{ trait_type:'Rarity', value:'Mythic' }] },
+        price:0.7, currency:'SOL'
+      },
+      {
+        token:{ id:'22222222222222222222222222222222', name:'Overpriced Legendary', attributes:[{ trait_type:'Rarity', value:'Legendary' }] },
+        price:3, currency:'SOL'
+      }
+    ] };
     if (path.endsWith('/activities')) return { activities:[{
       type:'buyNow', time:new Date(Date.now()-3600000).toISOString(), price:1.4, currency:'SOL',
       token:{ id:mint, attributes:[{ trait_type:'Rarity', value:'Mythic' }] }
@@ -42,7 +48,7 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
 
   assert.equal(calls.length,0,'creating the scanner must not trigger background API calls');
   const result=await scanner.scan({minPrice:0.5,maxPrice:1});
-  assert.equal(result.count,1);
+  assert.equal(result.count,1,'overpriced Legendary listings must be filtered out');
   assert.equal(result.items[0].rarity,'Mythic');
   assert.equal(result.items[0].lastSalePrice,1.4);
   assert.equal(result.items[0].traitFloor,1.2);
