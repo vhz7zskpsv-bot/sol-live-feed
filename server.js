@@ -1392,7 +1392,11 @@ async function getGlobalNftSales(minutes) {
   finally { salesPending.delete(minutes); }
 }
 const rareFloorScanner = createRareFloorScanner({
-  magicEdenGet, getGlobalNftSales,
+  magicEdenGet,
+  getRecentSales:() => {
+    loadMagicEdenScannerState();
+    return [...magicEdenScanner.salesById.values()];
+  },
   findListingRows, marketPriceSol
 });
 
