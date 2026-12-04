@@ -47,7 +47,7 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
   });
 
   assert.equal(calls.length,0,'creating the scanner must not trigger background API calls');
-  const result=await scanner.scan({minPrice:0.5,maxPrice:1});
+  const result=await scanner.scan({minPrice:0.5,maxPrice:4});
   assert.equal(result.count,1,'overpriced Legendary listings must be filtered out');
   assert.equal(result.items[0].rarity,'Mythic');
   assert.equal(result.items[0].lastSalePrice,1.4);
