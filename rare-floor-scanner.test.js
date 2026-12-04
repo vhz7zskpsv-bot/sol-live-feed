@@ -15,7 +15,7 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
     calls.push({ path, query });
     if (path.endsWith('/attributes')) return { results:{ availableAttributes:[
       { count:2, floor:1.2, attribute:{ trait_type:'Rarity', value:'Mythic' } },
-      { count:5, floor:0.9, attribute:{ trait_type:'Rarity', value:'Legendary' } }
+      { count:5, floor:5, attribute:{ trait_type:'Rarity', value:'Legendary' } }
     ] } };
     if (path.endsWith('/listings')) return { results:[
       {
@@ -29,6 +29,10 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
       {
         token:{ id:'33333333333333333333333333333333', name:'Overpriced Legendary', attributes:[{ trait_type:'Rarity', value:'Legendary' }] },
         price:3, currency:'SOL'
+      },
+      {
+        token:{ id:'55555555555555555555555555555555', name:'False Bargain Legendary', attributes:[{ trait_type:'Rarity', value:'Legendary' }] },
+        price:2.4, currency:'SOL'
       }
     ] };
     if (path.endsWith('/activities')) return { activities:[
@@ -58,12 +62,14 @@ test('rare scan is manual, price-filtered, and compares matching rarity sales', 
 
   assert.equal(calls.length,0,'creating the scanner must not trigger background API calls');
   const result=await scanner.scan({minPrice:0.5,maxPrice:4});
-  assert.equal(result.count,2,'near-floor Legendary should qualify after a recent premium rarity sale, but overpriced listing should not');
+  assert.equal(result.count,2,'near-floor Legendary and discounted Mythic should qualify; listings above 110% of collection floor must not');
   const mythic=result.items.find(item=>item.rarity==='Mythic');
   const nearFloorLegendary=result.items.find(item=>item.name==='Legendary Near Floor');
   assert.ok(mythic);
   assert.ok(nearFloorLegendary);
   assert.equal(nearFloorLegendary.price,1.05);
+  assert.equal(result.items.some(item=>item.name==='False Bargain Legendary'),false,
+    'a listing discounted against a high trait floor must still be excluded when it exceeds 110% of collection floor');
   assert.equal(nearFloorLegendary.premiumSalePrice,3);
   assert.equal(nearFloorLegendary.premiumSaleMultiple,3);
   assert.equal(nearFloorLegendary.opportunityReason,'Recent premium sale in this rarity; listing is within 10% of collection floor');

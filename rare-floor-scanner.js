@@ -200,8 +200,13 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
         ? premiumSale.price / collectionFloor : null;
       // A recent premium sale for a rarity is a signal for every NFT in that
       // rarity group, not only the exact mint that previously sold.
-      const nearFloorPremium = Boolean(premiumSale && premiumMultiple >= PREMIUM_SALE_MULTIPLE &&
-        collectionFloor && item.price <= collectionFloor * NEAR_COLLECTION_FLOOR_MAX_MULTIPLE);
+      // Hard safety gate: a rare listing must be at or below 110% of the
+      // current collection floor. A high trait floor must never make an
+      // expensive listing look like a bargain relative to the collection.
+      const withinCollectionFloorBand = Boolean(collectionFloor &&
+        item.price <= collectionFloor * NEAR_COLLECTION_FLOOR_MAX_MULTIPLE);
+      if (!withinCollectionFloorBand) return null;
+      const nearFloorPremium = Boolean(premiumSale && premiumMultiple >= PREMIUM_SALE_MULTIPLE);
       const references = [item.traitFloor, lastSale?.price]
         .filter(value => Number.isFinite(value) && value > 0);
       const referencePrice = references.length ? Math.min(...references) : null;
