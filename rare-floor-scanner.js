@@ -3,6 +3,8 @@
 // Manual-only rare NFT opportunity scan. This module never starts a timer or background worker.
 function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows, marketPriceSol }) {
   const MAX_COLLECTIONS_PER_SCAN = 15;
+  const MIN_OPPORTUNITY_DISCOUNT_PCT = 15;
+  const COMPARABLE_SALE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
   const ATTRIBUTE_CACHE_MS = 6 * 60 * 60 * 1000;
   const LISTING_CACHE_MS = 30 * 1000;
   const ACTIVITY_CACHE_MS = 60 * 1000;
@@ -182,18 +184,29 @@ function createRareFloorScanner({ magicEdenGet, getRecentSales, findListingRows,
 
     return listings.map(item => {
       const key = item.traitType.toLowerCase() + ':' + item.traitValue.toLowerCase();
-      const lastSale = lastSales.get(key) || null;
-      const references = [item.traitFloor, lastSale?.price].filter(value => Number.isFinite(value) && value > 0);
-      const referencePrice = references.length ? Math.min(...references) : null;
-      const discountPct = referencePrice ? ((referencePrice - item.price) / referencePrice) * 100 : null;
-      const floorClose = item.collectionFloor && item.price <= item.collectionFloor * 1.25;
-      let score = referencePrice ? Math.max(0, Math.min(100, 48 + discountPct * 1.35)) : 0;
-      if (floorClose) score = Math.min(100, score + 8);
+      const observedLastSale = lastSales.get(key) || null;
+      const lastSale = observedLastSale &&
+        Date.now() - new Date(observedLastSale.time).getTime() <= COMPARABLE_SALE_MAX_AGE_MS
+        ? observedLastSale : null;
+      // Never call an asking price an opportunity without a real comparable reference.
+      // Use the lower of the trait floor and a recent same-rarity sale to stay conservative.
+      const references = [item.traitFloor, lastSale?.price]
+        .filter(value => Number.isFinite(value) && value > 0);
+      if (!references.length) return null;
+      const referencePrice = Math.min(...references);
+      const discountPct = ((referencePrice - item.price) / referencePrice) * 100;
+      // Require a meaningful discount; expensive listings (e.g. 3 SOL against a
+      // 0.01 SOL comparable) are excluded instead of being shown as "rare finds".
+      if (discountPct < MIN_OPPORTUNITY_DISCOUNT_PCT) return null;
+      let score = Math.max(0, Math.min(100, 48 + discountPct * 1.35));
       if (lastSale && Date.now() - new Date(lastSale.time).getTime() <= 7 * 24 * 60 * 60 * 1000) score = Math.min(100, score + 6);
       return { ...item, lastSalePrice:lastSale?.price ?? null, lastSaleAt:lastSale?.time ?? null,
-        referencePrice, discountPct:discountPct === null ? null : Number(discountPct.toFixed(1)),
-        opportunityScore:Math.round(score), scoreBasis:referencePrice ? 'Trait floor / last matching sale (conservative lower reference)' : 'Insufficient comparable price data' };
-    });
+        referencePrice, discountPct:Number(discountPct.toFixed(1)),
+        opportunityScore:Math.round(score),
+        scoreBasis:lastSale && item.traitFloor
+          ? 'Lower of trait floor and recent matching sale'
+          : (lastSale ? 'Recent matching rarity sale' : 'Trait floor; no recent matching sale') };
+    }).filter(Boolean);
   }
 
   async function scan({ minPrice, maxPrice }) {
