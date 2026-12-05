@@ -686,7 +686,8 @@ async function loadDirectoryPage(){
  }catch(error){results.innerHTML='<div class="empty">Could not load directory: '+escapeHtml(error.message)+'</div>'}
 }
 
-setupAppTabs();loadMarket();restoreLaunches();loadArbitrage();\n$('scanMintsNow').addEventListener('click',scanLaunchesManually);
+setupAppTabs();loadMarket();restoreLaunches();loadArbitrage();
+$('scanMintsNow').addEventListener('click',scanLaunchesManually);
 setInterval(()=>{if(!document.hidden)loadMarket({silent:true});},15000);
 setInterval(()=>{if(!document.hidden)loadLaunches();},60000);
 setInterval(()=>{if(!document.hidden)loadArbitrage();},30000);
