@@ -1,0 +1,28 @@
+name: Tensor read-only smoke test
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/tensor-smoke-test.js'
+      - '.github/workflows/tensor-smoke-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tensor-public-rpc-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install existing dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Observe Tensor Marketplace and AMM events (read-only)
+        run: node scripts/tensor-smoke-test.js
+        env:
+          TENSOR_TEST_DURATION_MS: '60000'
