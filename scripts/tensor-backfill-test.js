@@ -46,7 +46,8 @@ async function main(){
     await sleep(700);
   }
   const unique=[...new Map(collected.map(x=>[x.signature,x])).values()];
-  const selected=unique.filter(x=>!x.err).slice(0,TX_LIMIT);
+  const perProgram=Math.max(2,Math.floor(TX_LIMIT/PROGRAMS.length));
+  const selected=[...new Map(PROGRAMS.flatMap(p=>unique.filter(x=>x.program===p.name&&!x.err).slice(0,perProgram)).map(x=>[x.signature,x])).values()].slice(0,TX_LIMIT);
   let ok=0,missing=0,errors=0;
   for(const s of selected){
     await sleep(600);
