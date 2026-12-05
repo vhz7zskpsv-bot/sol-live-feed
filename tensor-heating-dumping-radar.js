@@ -12,6 +12,7 @@ const MAX_EVENTS = 2500;
 const windows = [5,15,60,360,1440];
 const events = new Map();
 const seen = new Set();
+const seenOrder = [];
 let socket = null, started = false, reconnectTimer = null, lastRpcAt = 0, rpcQueue = Promise.resolve();
 let state = { connected:false, subscriptions:0, lastEventAt:null, lastError:null, startedAt:null, received:0, decoded:0, ignored:0 };
 
@@ -117,7 +118,7 @@ async function enrichCollection(row){
 }
 async function processNotification(value,slot){
  if(!value?.signature||value.err||seen.has(value.signature))return;
- seen.add(value.signature);state.received++;state.lastEventAt=new Date().toISOString();
+ seen.add(value.signature);seenOrder.push(value.signature);if(seenOrder.length>5000)seen.delete(seenOrder.shift());state.received++;state.lastEventAt=new Date().toISOString();
  try{
   const tx=await rpc('getTransaction',[value.signature,{commitment:'confirmed',encoding:'jsonParsed',maxSupportedTransactionVersion:1}]);
   const row=decodeTrade(tx,value.signature,slot);
