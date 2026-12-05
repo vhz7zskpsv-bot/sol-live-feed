@@ -122,7 +122,7 @@ const listingsCache = new Map();
 const traitAttributesCache = new Map();
 const traitListingsCache = new Map();
 const activitiesCache = new Map();
-const launchCache = { at: 0, data: null };
+const launchCache = { at: 0, data: null };\nlet launchScanError = null;
 
 async function quicknodeRpc(method, params) {
   if (!QUICKNODE_RPC_URL) {
@@ -434,23 +434,27 @@ async function scanRecentSolanaMintsFree() {
   launchCache.at = Date.now(); launchCache.data = data; return data;
 }
 function getRecentSolanaMintsFree() {
-  if (launchCache.data && Date.now() - launchCache.at < 45000) {
-    return Promise.resolve({ ...launchCache.data, scanInProgress: Boolean(launchScanPending) });
-  }
-  if (!launchScanPending) {
-    launchScanPending = scanRecentSolanaMintsFree()
-      .catch(error => {
-        console.error('Background free-source mint scan failed:', error.status || 'network', error.message);
-        return null;
-      })
-      .finally(() => { launchScanPending = null; });
-  }
-  // Never keep the mobile dashboard request open for the entire serial RPC scan.
-  // The dashboard polls again and receives the completed cached result.
-  return Promise.resolve(launchCache.data
-    ? { ...launchCache.data, scanInProgress: true, note: 'Mint scan is running in the background; cached results are shown until it completes.' }
-    : { configured: true, scannedAt: null, assets: [], collections: [], scanInProgress: true,
-        note: 'Initial mint scan is running in the background. Results will appear automatically when RPC discovery and metadata checks finish.' });
+  if (launchCache.data) return { ...launchCache.data, scanInProgress: Boolean(launchScanPending) };
+  return {
+    configured: Boolean(QUICKNODE_RPC_URL), scannedAt: null, assets: [], collections: [],
+    scanInProgress: Boolean(launchScanPending),
+    note: QUICKNODE_RPC_URL
+      ? 'No mint scan has been run yet. Tap Scan Now to discover recent on-chain NFT mints.'
+      : 'QuickNode DAS is required to hydrate detected NFT mint IDs.'
+  };
+}
+function startRecentSolanaMintsManualScan() {
+  if (launchScanPending) return getRecentSolanaMintsFree();
+  if (!QUICKNODE_RPC_URL) return getRecentSolanaMintsFree();
+  launchScanPending = scanRecentSolanaMintsFree()
+    .catch(error => {
+      console.error('Manual free-source mint scan failed:', error.status || 'network', error.message);
+      launchScanError = error.message || 'Mint scan failed';
+      return null;
+    })
+    .finally(() => { launchScanPending = null; });
+  launchScanError = null;
+  return getRecentSolanaMintsFree();
 }
 
 function findArray(value, predicate, depth = 0) {
@@ -1762,18 +1766,16 @@ app.get('/api/market/collection/:symbol/listings', async (req, res) => {
     res.status(error.status || 502).json({ success:false, source:'Magic Eden public Solana API', error:error.message, details:error.details || undefined });
   }
 });
-app.get('/api/launches/recent', async (req, res) => {
-  try {
-    const data = await getRecentSolanaMintsFree();
-    res.json({ success: true, ...data });
-  } catch (error) {
-    console.error('Free-source launch discovery failed:', error.status || 'network', error.message);
-    res.status(error.status || 502).json({
-      success: false,
-      source: 'Solana public RPC + QuickNode Metaplex DAS',
-      error: error.message
-    });
+app.get('/api/launches/recent', (req, res) => {
+  const data = getRecentSolanaMintsFree();
+  res.json({ success: true, ...data, scanError: launchScanError });
+});
+app.post('/api/launches/recent/scan', (req, res) => {
+  if (!QUICKNODE_RPC_URL) {
+    return res.status(503).json({ success:false, error:'QuickNode DAS is not configured.' });
   }
+  const data = startRecentSolanaMintsManualScan();
+  res.json({ success:true, ...data, scanError:launchScanError });
 });
 
 // Read-only wallet SOL balance. Keeps the RPC URL and any provider credentials server-side.
