@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+const crypto = require('node:crypto');
 
 // Read-only recent-signature backfill for Tensor program activity.
 // This is a diagnostic only: it does not create orders or submit transactions.
@@ -68,6 +69,21 @@ async function main(){
         .map(ix=>({source:ix.parsed.info?.source,destination:ix.parsed.info?.destination,lamports:Number(ix.parsed.info?.lamports||0)}))
         .filter(ix=>ix.lamports>0).slice(0,20);
       const candidateIx=allIx.filter(ix=>ix.programId===PROGRAMS.find(p=>p.name===s.program)?.id);
+      const eventDiscriminator=crypto.createHash('sha256').update('event:TAmmEvent').digest().subarray(0,8);
+      const ammEvents=(logs.filter(line=>line.startsWith('Program data: '))).map(line=>{
+        const encoded=line.slice('Program data: '.length);
+        try {
+          const raw=Buffer.from(encoded,'base64');
+          if(raw.length<41 || !raw.subarray(0,8).equals(eventDiscriminator)) return {encodedLength:raw.length,discriminatorMatch:false};
+          const variant=raw.readUInt8(8);
+          if(variant!==0) return {encodedLength:raw.length,discriminatorMatch:true,variant};
+          return {encodedLength:raw.length,discriminatorMatch:true,variant,event:'BuySellEvent',
+            currentPriceLamports:Number(raw.readBigUInt64LE(9)),
+            takerFeeLamports:Number(raw.readBigUInt64LE(17)),
+            marketMakerFeeLamports:Number(raw.readBigUInt64LE(25)),
+            creatorsFeeLamports:Number(raw.readBigUInt64LE(33))};
+        } catch { return {decodeError:true}; }
+      }).slice(0,12);
       console.log(JSON.stringify({
         stage:'backfill-transaction',signature:s.signature,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
         sourcePrograms:unique.filter(x=>x.signature===s.signature).map(x=>x.program),
