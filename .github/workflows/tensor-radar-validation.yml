@@ -1,0 +1,40 @@
+name: Tensor radar validation
+
+on:
+  pull_request:
+    paths:
+      - 'server.js'
+      - 'tensor-heating-dumping-radar.js'
+      - 'public/index.html'
+      - 'scripts/tensor-*.js'
+      - '.github/workflows/tensor-radar-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-and-readonly-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install existing dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Check server and Tensor module syntax
+        run: |
+          node --check server.js
+          node --check tensor-heating-dumping-radar.js
+          node -e "const fs=require('fs');const h=fs.readFileSync('public/index.html','utf8');const s=[...h.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)].pop()?.[1];if(!s)throw Error('Dashboard script not found');fs.writeFileSync('/tmp/dashboard.js',s)"
+          node --check /tmp/dashboard.js
+      - name: Verify live Tensor trade decoders using public RPC fixtures
+        run: node scripts/tensor-backfill-test.js
+        env:
+          TENSOR_BACKFILL_LIMIT: '30'
+          TENSOR_BACKFILL_TX_LIMIT: '12'
+      - name: Observe live Tensor WebSocket subscriptions (read-only)
+        run: node scripts/tensor-smoke-test.js
+        env:
+          TENSOR_TEST_DURATION_MS: '30000'

@@ -3,6 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { createRareFloorScanner } = require('./rare-floor-scanner');
+const tensorRadar = require('./tensor-heating-dumping-radar');
 
 const app = express();
 const server = http.createServer(app);
@@ -1436,6 +1437,15 @@ const rareFloorScanner = createRareFloorScanner({
     return [...magicEdenScanner.salesById.values()];
   },
   findListingRows, marketPriceSol
+});
+
+// Tensor trade radar is isolated from the Magic Eden sales scanner. It only
+// observes completed, successful Tensor transactions; it never submits orders.
+tensorRadar.start();
+app.get('/api/market/tensor-radar', (req, res) => {
+  const minutes = [5,15,60,360,1440].includes(Number(req.query.minutes)) ? Number(req.query.minutes) : 15;
+  res.set('Cache-Control', 'no-store');
+  res.json(tensorRadar.getSnapshot(minutes));
 });
 
 app.post('/api/market/rare-floor/scan', async (req, res) => {
