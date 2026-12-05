@@ -122,7 +122,8 @@ const listingsCache = new Map();
 const traitAttributesCache = new Map();
 const traitListingsCache = new Map();
 const activitiesCache = new Map();
-const launchCache = { at: 0, data: null };\nlet launchScanError = null;
+const launchCache = { at: 0, data: null };
+let launchScanError = null;
 
 async function quicknodeRpc(method, params) {
   if (!QUICKNODE_RPC_URL) {
