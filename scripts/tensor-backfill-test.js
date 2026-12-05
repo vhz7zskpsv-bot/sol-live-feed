@@ -35,6 +35,13 @@ function decodeBase58(value) {
   let zeros=0;while(zeros<value.length&&value[zeros]==='1')zeros++;
   return Buffer.from([...Array(zeros).fill(0),...bytes]);
 }
+function encodeBase58(buffer) {
+  let number=0n;for(const byte of buffer)number=(number<<8n)+BigInt(byte);
+  let encoded='';const alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  while(number>0n){const digit=Number(number%58n);encoded=alphabet[digit]+encoded;number/=58n;}
+  let zeros=0;while(zeros<buffer.length&&buffer[zeros]===0)zeros++;
+  return '1'.repeat(zeros)+(encoded||'');
+}
 function instructionNames(logs=[]) {
   return [...new Set(logs.map(line=>line.match(/Program log: Instruction: ([A-Za-z0-9_]+)/)?.[1]).filter(Boolean))];
 }
@@ -68,7 +75,7 @@ async function main(){
     ...PROGRAMS.flatMap(p=>unique.filter(x=>x.program===p.name&&!x.err).slice(0,perProgram)),
     ...fixtures
   ].map(x=>[x.signature,x])).values()];
-  let ok=0,missing=0,errors=0;
+  let ok=0,missing=0,errors=0,fixturePassed=0,fixtureFailures=0;
   for(const s of selected){
     await sleep(600);
     try{
@@ -110,29 +117,41 @@ async function main(){
           if(raw.length<9 || !raw.subarray(0,8).equals(tcompDiscriminator)) return null;
           const variant=raw.readUInt8(8);
           if(variant!==1) return {variant,event:'Maker'};
-          let offset=9+32; // taker pubkey
-          const bidTag=raw.readUInt8(offset++);
-          if(bidTag===1) offset+=32; else if(bidTag!==0) return null;
+          let offset=9;
+          const taker=encodeBase58(raw.subarray(offset,offset+32)); offset+=32;
+          const bidTag=raw.readUInt8(offset++); let bidId=null;
+          if(bidTag===1){bidId=encodeBase58(raw.subarray(offset,offset+32));offset+=32;} else if(bidTag!==0) return null;
           const targetVariant=raw.readUInt8(offset++);
-          offset+=32; // targetId
-          const fieldTag=raw.readUInt8(offset++);
-          if(fieldTag===1) offset+=1; else if(fieldTag!==0) return null; // Field enum
-          const fieldIdTag=raw.readUInt8(offset++);
-          if(fieldIdTag===1) offset+=32; else if(fieldIdTag!==0) return null;
-          if(raw.length<offset+8+4+8*4) return null;
+          const targetId=encodeBase58(raw.subarray(offset,offset+32)); offset+=32;
+          const fieldTag=raw.readUInt8(offset++); let fieldVariant=null;
+          if(fieldTag===1){fieldVariant=raw.readUInt8(offset++);} else if(fieldTag!==0) return null;
+          const fieldIdTag=raw.readUInt8(offset++); let fieldId=null;
+          if(fieldIdTag===1){fieldId=encodeBase58(raw.subarray(offset,offset+32));offset+=32;} else if(fieldIdTag!==0) return null;
+          if(raw.length<offset+8+4+8*4+1) return null;
           const amount=raw.readBigUInt64LE(offset); offset+=8;
           const quantity=raw.readUInt32LE(offset); offset+=4;
           const tcompFee=raw.readBigUInt64LE(offset); offset+=8;
           const takerBrokerFee=raw.readBigUInt64LE(offset); offset+=8;
           const makerBrokerFee=raw.readBigUInt64LE(offset); offset+=8;
-          const creatorFee=raw.readBigUInt64LE(offset);
-          return {variant,event:'Taker',targetVariant,amountLamports:Number(amount),amountSOL:Number(amount)/1e9,
-            quantity,tcompFeeLamports:Number(tcompFee),takerBrokerFeeLamports:Number(takerBrokerFee),
-            makerBrokerFeeLamports:Number(makerBrokerFee),creatorFeeLamports:Number(creatorFee)};
+          const creatorFee=raw.readBigUInt64LE(offset); offset+=8;
+          const currencyTag=raw.readUInt8(offset++); let currency=null;
+          if(currencyTag===1){currency=encodeBase58(raw.subarray(offset,offset+32));offset+=32;} else if(currencyTag!==0) return null;
+          const assetTag=raw.readUInt8(offset++); let assetId=null;
+          if(assetTag===1){assetId=encodeBase58(raw.subarray(offset,offset+32));offset+=32;} else if(assetTag!==0) return null;
+          return {variant,event:'Taker',taker,bidId,targetVariant,targetId,fieldVariant,fieldId,
+            amountLamports:Number(amount),amountSOL:Number(amount)/1e9,quantity,
+            tcompFeeLamports:Number(tcompFee),takerBrokerFeeLamports:Number(takerBrokerFee),
+            makerBrokerFeeLamports:Number(makerBrokerFee),creatorFeeLamports:Number(creatorFee),currency,assetId};
         } catch { return null; }
       }).filter(Boolean).slice(0,12);
+      if(s.fixture){
+        const passed=s.program==='Tensor Marketplace'
+          ? marketplaceEvents.some(e=>e.event==='Taker'&&e.amountLamports>0&&e.assetId)
+          : ammEvents.some(e=>e.event==='BuySellEvent'&&e.currentPriceLamports>0);
+        if(passed)fixturePassed++;else fixtureFailures++;
+      }
       console.log(JSON.stringify({
-        stage:'backfill-transaction',signature:s.signature,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
+        stage:'backfill-transaction',signature:s.signature,fixture:!!s.fixture,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
         sourcePrograms:unique.filter(x=>x.signature===s.signature).map(x=>x.program),
         transactionError:tx.meta?.err||null,
         tensorPrograms:PROGRAMS.filter(p=>invoked.includes(p.id)).map(p=>p.name),
@@ -151,7 +170,7 @@ async function main(){
       }));
     }catch(e){errors++;console.log(JSON.stringify({stage:'backfill-transaction',signature:s.signature,error:e.message}));}
   }
-  console.log(JSON.stringify({stage:'backfill-summary',uniqueSignatures:unique.length,attempted:selected.length,lookedUp:ok,missing,errors,verdict:ok?'RECENT_BACKFILL_LOOKUP_OK':'NO_USABLE_BACKFILL_SAMPLE'}));
-  if(!collected.some(x=>x.program==='Tensor Marketplace')||!collected.some(x=>x.program==='Tensor AMM')) process.exitCode=1;
+  console.log(JSON.stringify({stage:'backfill-summary',uniqueSignatures:unique.length,attempted:selected.length,lookedUp:ok,missing,errors,fixturePassed,fixtureFailures,verdict:ok&&fixtureFailures===0&&fixturePassed===2?'RECENT_BACKFILL_AND_TRADE_DECODERS_OK':'BACKFILL_OR_TRADE_FIXTURE_CHECK_FAILED'}));
+  if(!collected.some(x=>x.program==='Tensor Marketplace')||!collected.some(x=>x.program==='Tensor AMM')||fixtureFailures>0||fixturePassed!==2) process.exitCode=1;
 }
 main().catch(e=>{console.error('BACKFILL_FAILED',e.stack||e.message);process.exitCode=1;});
