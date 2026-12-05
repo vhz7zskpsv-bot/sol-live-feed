@@ -554,6 +554,15 @@ function setupAppTabs(){
  const salesPanel=$('salesFeed').closest('.panel');
  const side=$('salesFeed').parentElement;
  const mintPanel=$('launchGrid').closest('.panel');
+ const detail=$('detail');
+ const directoryPanel=document.createElement('section');
+ directoryPanel.className='panel';
+ directoryPanel.innerHTML='<div class="sectionHead"><h2>Full Collection Directory</h2><span id="directoryCount">Loading…</span></div><div class="directoryTools"><input id="directorySearch" type="search" placeholder="Search every Magic Eden collection…"></div><div class="directoryMeta" id="directoryMeta">Loading collection directory…</div><div class="directoryList" id="directoryResults"></div><div class="directoryPager"><button id="directoryPrev" type="button" disabled>← Previous</button><span id="directoryPageLabel">Page 1</span><button id="directoryNext" type="button" disabled>Next →</button></div>';
+ if(filterGroups[0])panels.sales.appendChild(filterGroups[0]);
+ panels.sales.appendChild(salesPanel);
+ if(filterGroups[1])panels.collections.appendChild(filterGroups[1]);
+ panels.collections.appendChild(directoryPanel);
+ panels.collections.appendChild(collectionPanel);
  const radarPanel=document.createElement('section');radarPanel.className='panel';
  radarPanel.innerHTML='<div class="sectionHead"><h2>Tensor Heating & Dumping Radar</h2><span>Completed trades · Read only</span></div><div class="tensorTools"><select id="tensorWindow" aria-label="Radar time window"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="60">1 hour</option><option value="360">6 hours</option><option value="1440">24 hours</option></select><button id="tensorRefresh" type="button">Refresh Radar</button></div><div id="tensorStatus" class="tensorStatus">Tap Refresh Radar to load decoded Tensor trades. No automatic polling.</div><div id="tensorSummary" class="tensorStatus"></div><div id="tensorResults" class="tensorGrid"><div class="empty">Waiting for first refresh.</div></div>';
  panels.radar.appendChild(radarPanel);
