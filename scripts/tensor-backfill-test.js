@@ -26,6 +26,15 @@ async function rpc(method, params) {
   }
   throw error;
 }
+function decodeBase58(value) {
+  const alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let number=0n;
+  for(const char of value){const digit=alphabet.indexOf(char);if(digit<0)throw new Error('Invalid base58');number=number*58n+BigInt(digit);}
+  const bytes=[];
+  while(number>0n){bytes.unshift(Number(number&255n));number>>=8n;}
+  let zeros=0;while(zeros<value.length&&value[zeros]==='1')zeros++;
+  return Buffer.from([...Array(zeros).fill(0),...bytes]);
+}
 function instructionNames(logs=[]) {
   return [...new Set(logs.map(line=>line.match(/Program log: Instruction: ([A-Za-z0-9_]+)/)?.[1]).filter(Boolean))];
 }
@@ -69,21 +78,21 @@ async function main(){
         .map(ix=>({source:ix.parsed.info?.source,destination:ix.parsed.info?.destination,lamports:Number(ix.parsed.info?.lamports||0)}))
         .filter(ix=>ix.lamports>0).slice(0,20);
       const candidateIx=allIx.filter(ix=>ix.programId===PROGRAMS.find(p=>p.name===s.program)?.id);
-      const eventDiscriminator=crypto.createHash('sha256').update('event:TAmmEvent').digest().subarray(0,8);
-      const ammEvents=(logs.filter(line=>line.startsWith('Program data: '))).map(line=>{
-        const encoded=line.slice('Program data: '.length);
+      const noopDiscriminator=crypto.createHash('sha256').update('global:tamm_noop').digest().subarray(0,8);
+      const ammEvents=allIx.filter(ix=>ix.programId===PROGRAMS[1].id&&typeof ix.data==='string').map(ix=>{
         try {
-          const raw=Buffer.from(encoded,'base64');
-          if(raw.length<41 || !raw.subarray(0,8).equals(eventDiscriminator)) return {encodedLength:raw.length,discriminatorMatch:false};
+          const raw=decodeBase58(ix.data);
+          if(raw.length<41 || !raw.subarray(0,8).equals(noopDiscriminator)) return null;
           const variant=raw.readUInt8(8);
-          if(variant!==0) return {encodedLength:raw.length,discriminatorMatch:true,variant};
-          return {encodedLength:raw.length,discriminatorMatch:true,variant,event:'BuySellEvent',
+          if(variant!==0) return {variant,recognized:true};
+          return {variant,event:'BuySellEvent',
             currentPriceLamports:Number(raw.readBigUInt64LE(9)),
             takerFeeLamports:Number(raw.readBigUInt64LE(17)),
             marketMakerFeeLamports:Number(raw.readBigUInt64LE(25)),
-            creatorsFeeLamports:Number(raw.readBigUInt64LE(33))};
-        } catch { return {decodeError:true}; }
-      }).slice(0,12);
+            creatorsFeeLamports:Number(raw.readBigUInt64LE(33)),
+            currentPriceSOL:Number(raw.readBigUInt64LE(9))/1e9};
+        } catch { return null; }
+      }).filter(Boolean).slice(0,12);
       console.log(JSON.stringify({
         stage:'backfill-transaction',signature:s.signature,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
         sourcePrograms:unique.filter(x=>x.signature===s.signature).map(x=>x.program),
