@@ -410,11 +410,11 @@ function renderLaunches(data){
   if(data.scanInProgress&&!assets.length)return;
   grid.innerHTML=assets.length?assets.slice(0,80).map(a=>{
     const mint=a.mint||a.id||'';
-    const href=mint?'https://solscan.io/token/'+encodeURIComponent(mint):'';
+    const href=mint?'https://magiceden.io/item-details/'+encodeURIComponent(mint):'';
     const tag=href?'a':'article';
     const attrs=href?' href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer"':'';
     const image=a.image?'<img src="'+escapeHtml(a.image)+'" alt="" loading="lazy">':'<div style="aspect-ratio:1;background:#111d2d;display:grid;place-items:center;color:#65e6ff">NFT</div>';
-    return '<'+tag+' class="launchCard"'+attrs+'>'+image+'<div class="launchBody"><div class="launchName">'+escapeHtml(a.name||'Unnamed NFT')+'</div><div class="launchMeta">'+escapeHtml(a.collectionName||'Unverified / ungrouped')+'<br>'+escapeHtml(a.standard||a.interface||'Solana NFT')+' · '+escapeHtml(a.createdAt?timeAgo(a.createdAt):'time unavailable')+'<br>Mint: '+escapeHtml(short(mint))+'</div><span class="launchTag">'+(a.verified?'Verified collection':'Unverified / not verified')+'</span><span class="launchOpen">Open on Solscan ↗</span></div></'+tag+'>';
+    return '<'+tag+' class="launchCard"'+attrs+'>'+image+'<div class="launchBody"><div class="launchName">'+escapeHtml(a.name||'Unnamed NFT')+'</div><div class="launchMeta">'+escapeHtml(a.collectionName||'Unverified / ungrouped')+'<br>'+escapeHtml(a.standard||a.interface||'Solana NFT')+' · '+escapeHtml(a.createdAt?timeAgo(a.createdAt):'time unavailable')+'<br>Mint: '+escapeHtml(short(mint))+'</div><span class="launchTag">'+(a.verified?'Verified collection':'Unverified / not verified')+'</span><span class="launchOpen">Open on Magic Eden ↗</span></div></'+tag+'>';
   }).join(''):'<div class="empty">'+(data.scanInProgress?'Scan is running. Results will appear here when complete.':'No recent NFT assets returned by the last scan.')+'</div>';
   if(data.scannedAt&&!data.scanInProgress){try{localStorage.setItem('mintScannerSnapshot',JSON.stringify({...data,scanInProgress:false}));}catch(e){}}
 }
