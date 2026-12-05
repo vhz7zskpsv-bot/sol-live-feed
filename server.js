@@ -407,8 +407,9 @@ async function scanRecentSolanaMintsFree() {
         interface:asset.interface || candidate.standard, collectionAddress:collection?.group_value || null,
         collectionName:collection?.collection_metadata?.name || collection?.name || null,
         collectionImage:collection?.collection_metadata?.image || null, verified:Boolean(collection?.verified), creators,
-        createdAt:candidate.createdAt || asset.created_at || asset.createdAt || null, mint:asset.id, standard:candidate.standard,
-        mintMethod:candidate.method, transaction:candidate.signature, creator:candidate.creator
+        createdAt:candidate.createdAt || asset.created_at || asset.createdAt || null,
+        printCurrentSupply:asset.supply?.print_current_supply ?? null, printMaxSupply:asset.supply?.print_max_supply ?? null,
+        mint:asset.id, standard:candidate.standard, mintMethod:candidate.method, transaction:candidate.signature, creator:candidate.creator
       });
     } catch (error) {
       console.error('QuickNode DAS hydration failed:', candidate.standard, error.status || 'network', error.message);
@@ -427,11 +428,43 @@ async function scanRecentSolanaMintsFree() {
     if (group.sampleAssets.length < 6) group.sampleAssets.push(asset);
     grouped.set(key, group);
   }
-  const data = { configured:true, scannedAt:new Date().toISOString(), assets, collections:[...grouped.values()].filter(group => group.observedMints >= 1).sort((a,b)=>new Date(b.latestMintAt||0)-new Date(a.latestMintAt||0)),
+  // Enrich the newest collection groups with QuickNode's indexed collection asset count.
+  // This is one lightweight DAS count request per collection (no full inventory download).
+  const collectionRows = [...grouped.values()].filter(group => group.observedMints >= 1)
+    .sort((a,b)=>new Date(b.latestMintAt||0)-new Date(a.latestMintAt||0));
+  for (const group of collectionRows.slice(0, 20)) {
+    if (!group.collectionAddress) {
+      group.mintedCount = group.observedMints;
+      group.mintedCountSource = 'Observed in this scan';
+      continue;
+    }
+    try {
+      const countResult = await quicknodeRpc('getGrouping', {
+        groupKey:'collection', groupValue:group.collectionAddress
+      });
+      if (Number.isFinite(Number(countResult?.group_size))) {
+        group.mintedCount = Number(countResult.group_size);
+        group.mintedCountSource = 'QuickNode DAS collection index';
+      } else {
+        group.mintedCount = group.observedMints;
+        group.mintedCountSource = 'Observed in this scan';
+      }
+    } catch (error) {
+      group.mintedCount = group.observedMints;
+      group.mintedCountSource = 'Observed in this scan';
+      console.warn('Collection mint count lookup failed:', group.name, error.status || 'network', error.message);
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  for (const group of collectionRows.slice(20)) {
+    group.mintedCount = group.observedMints;
+    group.mintedCountSource = 'Observed in this scan';
+  }
+  const data = { configured:true, scannedAt:new Date().toISOString(), assets, collections:collectionRows,
     diagnostics:{ source:'Solana public RPC + QuickNode DAS', signaturesScanned, transactionsRead, uniqueAssetCandidates:candidates.size,
       hydratedAssets:assets.length, pokemonCardsSkipped, standards:['standard Token Metadata NFTs','MPL Core','compressed NFTs only when the transaction log exposes Leaf asset ID'],
       note:'Free public RPC is rate-limited. Bubblegum cNFT asset IDs are not guaranteed to be present in logs, so cNFT coverage is incomplete.' },
-    note:'Pokémon trading-card NFTs are filtered out. Discovery now checks more recent transactions across the supported mint programs; free public RPC coverage is still not guaranteed to include every Solana mint. Collections with at least 1 successfully detected mint are displayed. Counts are observed in the current scan, not guaranteed total collection supply. Maximum supply is shown only when on-chain metadata publishes it; otherwise it is not disclosed.' };
+    note:'Collection cards show QuickNode DAS indexed asset counts where available; unverified groups fall back to mints observed in this scan. Maximum collection supply is not reliably published by DAS for most Solana collections, so no total supply or progress percentage is invented.' };
   launchCache.at = Date.now(); launchCache.data = data; return data;
 }
 function getRecentSolanaMintsFree() {
