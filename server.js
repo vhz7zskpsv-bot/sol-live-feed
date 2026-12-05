@@ -2,7 +2,6 @@ const express = require('express');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { createRareFloorScanner } = require('./rare-floor-scanner');
 const tensorRadar = require('./tensor-heating-dumping-radar');
 
 const app = express();
@@ -1476,15 +1475,6 @@ async function getGlobalNftSales(minutes) {
   try { return await pending; }
   finally { salesPending.delete(minutes); }
 }
-const rareFloorScanner = createRareFloorScanner({
-  magicEdenGet,
-  getRecentSales:() => {
-    loadMagicEdenScannerState();
-    return [...magicEdenScanner.salesById.values()];
-  },
-  findListingRows, marketPriceSol
-});
-
 // Tensor trade radar is isolated from the Magic Eden sales scanner. It only
 // observes completed, successful Tensor transactions; it never submits orders.
 tensorRadar.start();
@@ -1492,28 +1482,6 @@ app.get('/api/market/tensor-radar', (req, res) => {
   const minutes = [5,15,60,360,1440].includes(Number(req.query.minutes)) ? Number(req.query.minutes) : 15;
   res.set('Cache-Control', 'no-store');
   res.json(tensorRadar.getSnapshot(minutes));
-});
-
-app.post('/api/market/rare-floor/scan', async (req, res) => {
-  const minPrice = Number(req.body?.minPrice);
-  const maxPrice = Number(req.body?.maxPrice);
-  if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice) ||
-      minPrice < 0 || maxPrice <= minPrice || maxPrice > 100000) {
-    return res.status(400).json({ success:false, error:'Enter a valid SOL range: minimum must be 0 or more and maximum must be greater than minimum.' });
-  }
-  try {
-    const result = await rareFloorScanner.scan({ minPrice, maxPrice });
-    res.set('Cache-Control', 'no-store');
-    res.json({ success:true, ...result });
-  } catch (error) {
-    console.error('Manual rare floor scan failed:', error.status || 'network', error.message);
-    res.status(error.status || 502).json({ success:false, error:error.message || 'Rare NFT scan failed' });
-  }
-});
-
-app.get('/api/market/rare-floor/history', (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json({ success:true, history:rareFloorScanner.getHistory() });
 });
 
 function proxyApiSh(path, allowedParams) {
