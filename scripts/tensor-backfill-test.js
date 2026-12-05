@@ -90,6 +90,8 @@ async function main(){
         transactionError:tx.meta?.err||null,
         tensorPrograms:PROGRAMS.filter(p=>invoked.includes(p.id)).map(p=>p.name),
         instructionNames:names,
+        relevantLogs:logs.filter(line=>/BuySell|Program data|Program log/.test(line)).slice(-30),
+        ammEvents,
         candidateInstructionAccounts:candidateIx.filter(ix=>names.some(n=>/^(buy|buySpl|buyNft|buyNftCore|buyT22|buyWns|buyCore|takeBid|takeBidMetaHash|takeBidFullMeta|takeBidLegacy|takeBidT22|takeBidWns|takeBidCore|sellNftTokenPool|sellNftTradePool)/i.test(n))).map(ix=>({
           programId:ix.programId||keys[ix.programIdIndex]||null,
           accounts:(ix.accounts||[]).map((a,i)=>({index:i,pubkey:typeof a==='string'?a:(a.pubkey||null)}))
