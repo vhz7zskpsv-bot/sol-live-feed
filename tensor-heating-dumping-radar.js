@@ -107,12 +107,13 @@ function decodeTrade(tx,signature,slot){
  }else return null;
  if(!trade.mint||!Number.isFinite(trade.priceSol)||trade.priceSol<=0)return null;
  return {id:signature,signature,slot,time:tx.blockTime?new Date(tx.blockTime*1000).toISOString():new Date().toISOString(),
-  ...trade,collectionSymbol:null,collectionName:null,source:'Tensor'};
+  ...trade,name:null,symbol:null,collectionSymbol:null,collectionName:null,source:'Tensor'};
 }
 async function enrichCollection(row){
  try{
   const r=await fetch('https://api-mainnet.magiceden.dev/v2/tokens/'+encodeURIComponent(row.mint),{headers:{accept:'application/json'},signal:AbortSignal.timeout(6000)});
   if(!r.ok)return row;const t=await r.json();const c=t.collection||t.onChainCollection||{};
+  row.name=t.name||t.title||row.name||null;row.symbol=t.symbol||null;
   row.collectionSymbol=t.collectionSymbol||c.symbol||c.slug||null;row.collectionName=t.collectionName||c.name||null;
  }catch{}return row;
 }
@@ -149,6 +150,20 @@ function connect(){
 function start(){
  if(started)return;started=true;state.startedAt=new Date().toISOString();connect();
 }
+function getSalesSnapshot(minutes=15){
+ const n=windows.includes(Number(minutes))?Number(minutes):15,cutoff=Date.now()-n*60000;
+ return [...events.values()].filter(x=>Date.parse(x.time)>=cutoff)
+  .sort((a,b)=>Date.parse(b.time)-Date.parse(a.time))
+  .map(x=>({
+   id:x.id,signature:x.signature,mint:x.mint,time:x.time,
+   name:x.name||x.collectionName||('NFT '+x.mint.slice(0,6)),
+   symbol:x.symbol||x.collectionSymbol||x.collectionName||null,
+   collectionSymbol:x.collectionSymbol||null,collectionName:x.collectionName||null,
+   price:Number(x.priceSol),priceCurrency:'SOL',nftAmount:Number(x.quantity||1),
+   quantity:Number(x.quantity||1),marketplace:'Tensor',source:'Tensor',
+   url:'https://www.tensor.trade/item/'+encodeURIComponent(x.mint)
+  }));
+}
 function getSnapshot(minutes=15){
  const n=windows.includes(Number(minutes))?Number(minutes):15,cutoff=Date.now()-n*60000;
  const rows=[...events.values()].filter(x=>Date.parse(x.time)>=cutoff);
@@ -171,4 +186,4 @@ function getSnapshot(minutes=15){
   status:{...state},summary:{collections:output.length,buys:rows.filter(x=>x.direction==='buy').length,sells:rows.filter(x=>x.direction==='sell').length,volumeSol:rows.reduce((a,x)=>a+x.priceSol*x.quantity,0)},
   items:output.slice(0,100),note:'Scores are activity indicators from decoded completed Tensor trades, not price predictions. Public RPC can be rate-limited; collection grouping falls back to individual NFT mint when metadata is unavailable.'};
 }
-module.exports={start,getSnapshot};
+module.exports={start,getSnapshot,getSalesSnapshot};
