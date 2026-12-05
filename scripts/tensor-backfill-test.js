@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+'use strict';
+
+// Read-only recent-signature backfill for Tensor program activity.
+// This is a diagnostic only: it does not create orders or submit transactions.
+const PROGRAMS = [
+  { name: 'Tensor Marketplace', id: 'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp' },
+  { name: 'Tensor AMM', id: 'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg' }
+];
+const RPC_URL = process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
+const LIMIT = Math.min(50, Math.max(10, Number(process.env.TENSOR_BACKFILL_LIMIT) || 30));
+const TX_LIMIT = Math.min(16, Math.max(4, Number(process.env.TENSOR_BACKFILL_TX_LIMIT) || 12));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function rpc(method, params) {
+  let error;
+  for (let i=0;i<4;i++) {
+    try {
+      const response=await fetch(RPC_URL,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:method,method,params}),signal:AbortSignal.timeout(15000)});
+      const body=await response.json();
+      if(response.status===429 || /rate.?limit|too many requests/i.test(body.error?.message||'')) throw Object.assign(new Error(body.error?.message||'RPC rate limited'),{retry:true});
+      if(!response.ok || body.error) throw new Error(body.error?.message||'RPC HTTP '+response.status);
+      return body.result;
+    } catch(e) { error=e; if(i===3 || !e.retry) break; await sleep(1000*2**i); }
+  }
+  throw error;
+}
+function instructionNames(logs=[]) {
+  return [...new Set(logs.map(line=>line.match(/Program log: Instruction: ([A-Za-z0-9_]+)/)?.[1]).filter(Boolean))];
+}
+function tokenDeltas(meta) {
+  const m=new Map();
+  for(const b of meta?.preTokenBalances||[]) m.set(b.accountIndex+':'+b.mint,{mint:b.mint,owner:b.owner||null,before:Number(b.uiTokenAmount?.uiAmountString||0),after:0});
+  for(const b of meta?.postTokenBalances||[]) { const k=b.accountIndex+':'+b.mint; const x=m.get(k)||{mint:b.mint,owner:b.owner||null,before:0,after:0}; x.after=Number(b.uiTokenAmount?.uiAmountString||0); x.owner=x.owner||b.owner||null; m.set(k,x); }
+  return [...m.values()].map(x=>({mint:x.mint,owner:x.owner,delta:Number((x.after-x.before).toFixed(9))})).filter(x=>x.delta!==0).slice(0,16);
+}
+async function main(){
+  const collected=[];
+  for(const p of PROGRAMS){
+    try{
+      const sigs=await rpc('getSignaturesForAddress',[p.id,{limit:LIMIT,commitment:'confirmed'}]);
+      const rows=(sigs||[]).map(x=>({...x,program:p.name,programId:p.id}));
+      collected.push(...rows);
+      console.log(JSON.stringify({stage:'recent-signatures',program:p.name,requested:LIMIT,returned:rows.length,failed:rows.filter(x=>x.err).length,oldestBlockTime:rows.at(-1)?.blockTime||null,newest:rows[0]?.signature||null}));
+    }catch(e){console.log(JSON.stringify({stage:'recent-signatures',program:p.name,error:e.message}));}
+    await sleep(700);
+  }
+  const unique=[...new Map(collected.map(x=>[x.signature,x])).values()];
+  const selected=unique.filter(x=>!x.err).slice(0,TX_LIMIT);
+  let ok=0,missing=0,errors=0;
+  for(const s of selected){
+    await sleep(600);
+    try{
+      const tx=await rpc('getTransaction',[s.signature,{commitment:'confirmed',encoding:'jsonParsed',maxSupportedTransactionVersion:1}]);
+      if(!tx){missing++;continue;}
+      ok++;
+      const logs=tx.meta?.logMessages||[];
+      const names=instructionNames(logs);
+      const allIx=[...(tx.transaction?.message?.instructions||[]),...(tx.meta?.innerInstructions||[]).flatMap(x=>x.instructions||[])];
+      const keys=(tx.transaction?.message?.accountKeys||[]).map(x=>typeof x==='string'?x:x.pubkey);
+      const invoked=[...new Set(allIx.map(ix=>ix.programId||keys[ix.programIdIndex]||'').filter(Boolean))];
+      console.log(JSON.stringify({
+        stage:'backfill-transaction',signature:s.signature,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
+        sourcePrograms:unique.filter(x=>x.signature===s.signature).map(x=>x.program),
+        transactionError:tx.meta?.err||null,
+        tensorPrograms:PROGRAMS.filter(p=>invoked.includes(p.id)).map(p=>p.name),
+        instructionNames:names,
+        hasCandidateTradeInstruction:names.some(n=>/^(buy|buySpl|buyNft|buyNftCore|buyT22|buyWns|buyCore|takeBid|takeBidMetaHash|takeBidFullMeta|takeBidLegacy|takeBidT22|takeBidWns|takeBidCore|sellNftTokenPool|sellNftTradePool)/i.test(n)),
+        tokenBalanceDeltas:tokenDeltas(tx.meta),
+        feeLamports:tx.meta?.fee??null
+      }));
+    }catch(e){errors++;console.log(JSON.stringify({stage:'backfill-transaction',signature:s.signature,error:e.message}));}
+  }
+  console.log(JSON.stringify({stage:'backfill-summary',uniqueSignatures:unique.length,attempted:selected.length,lookedUp:ok,missing,errors,verdict:ok?'RECENT_BACKFILL_LOOKUP_OK':'NO_USABLE_BACKFILL_SAMPLE'}));
+  if(!collected.some(x=>x.program==='Tensor Marketplace')||!collected.some(x=>x.program==='Tensor AMM')) process.exitCode=1;
+}
+main().catch(e=>{console.error('BACKFILL_FAILED',e.stack||e.message);process.exitCode=1;});
