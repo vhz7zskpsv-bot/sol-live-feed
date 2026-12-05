@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/tensor-smoke-test.js'
+      - 'scripts/tensor-backfill-test.js'
       - '.github/workflows/tensor-smoke-test.yml'
 
 permissions:
@@ -12,7 +13,7 @@ permissions:
 jobs:
   tensor-public-rpc-smoke-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 6
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,3 +27,8 @@ jobs:
         run: node scripts/tensor-smoke-test.js
         env:
           TENSOR_TEST_DURATION_MS: '60000'
+      - name: Backfill recent Tensor signatures and inspect transactions (read-only)
+        run: node scripts/tensor-backfill-test.js
+        env:
+          TENSOR_BACKFILL_LIMIT: '30'
+          TENSOR_BACKFILL_TX_LIMIT: '12'
