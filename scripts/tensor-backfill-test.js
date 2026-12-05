@@ -56,8 +56,18 @@ async function main(){
     await sleep(700);
   }
   const unique=[...new Map(collected.map(x=>[x.signature,x])).values()];
-  const perProgram=Math.max(2,Math.floor(TX_LIMIT/PROGRAMS.length));
-  const selected=[...new Map(PROGRAMS.flatMap(p=>unique.filter(x=>x.program===p.name&&!x.err).slice(0,perProgram)).map(x=>[x.signature,x])).values()].slice(0,TX_LIMIT);
+  const perProgram=Math.max(2,Math.floor((TX_LIMIT-2)/PROGRAMS.length));
+  // Known real trade signatures captured in earlier successful live runs.
+  // Keep these as regression fixtures so both event decoders stay exercised
+  // even when the newest public-RPC window is dominated by bids/edits.
+  const fixtures=[
+    {signature:'4buLVsRkknzyRQ2EntCzHDGRkTsgFDw2YfUGGCbVai47Vm1t6KZyXW7F1ydwxhdbXJSuU5YE3kf7ck9zo4NSkRCA',program:'Tensor Marketplace',programId:PROGRAMS[0].id,fixture:true},
+    {signature:'46Be13BgmZKNbwGV4kWJVbLdXUV2orcLT1f796E2ttLsVBMMYTpqimjxRMKQkyByx1ppbsZq8vYutRjh4FuB9igF',program:'Tensor AMM',programId:PROGRAMS[1].id,fixture:true}
+  ];
+  const selected=[...new Map([
+    ...PROGRAMS.flatMap(p=>unique.filter(x=>x.program===p.name&&!x.err).slice(0,perProgram)),
+    ...fixtures
+  ].map(x=>[x.signature,x])).values()];
   let ok=0,missing=0,errors=0;
   for(const s of selected){
     await sleep(600);
