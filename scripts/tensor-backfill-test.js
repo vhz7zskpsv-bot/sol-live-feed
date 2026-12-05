@@ -60,14 +60,27 @@ async function main(){
       const allIx=[...(tx.transaction?.message?.instructions||[]),...(tx.meta?.innerInstructions||[]).flatMap(x=>x.instructions||[])];
       const keys=(tx.transaction?.message?.accountKeys||[]).map(x=>typeof x==='string'?x:x.pubkey);
       const invoked=[...new Set(allIx.map(ix=>ix.programId||keys[ix.programIdIndex]||'').filter(Boolean))];
+      const nativeLamportDeltas=(tx.meta?.postBalances||[]).map((after,i)=>({
+        account:keys[i]||null,deltaLamports:after-(tx.meta?.preBalances?.[i]||0)
+      })).filter(x=>x.deltaLamports!==0).sort((a,b)=>Math.abs(b.deltaLamports)-Math.abs(a.deltaLamports)).slice(0,12);
+      const solTransfers=(tx.meta?.innerInstructions||[]).flatMap(group=>group.instructions||[])
+        .filter(ix=>ix.program==='system'&&ix.parsed?.type==='transfer')
+        .map(ix=>({source:ix.parsed.info?.source,destination:ix.parsed.info?.destination,lamports:Number(ix.parsed.info?.lamports||0)}))
+        .filter(ix=>ix.lamports>0).slice(0,20);
+      const candidateIx=allIx.filter(ix=>ix.programId===PROGRAMS.find(p=>p.name===s.program)?.id);
       console.log(JSON.stringify({
         stage:'backfill-transaction',signature:s.signature,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
         sourcePrograms:unique.filter(x=>x.signature===s.signature).map(x=>x.program),
         transactionError:tx.meta?.err||null,
         tensorPrograms:PROGRAMS.filter(p=>invoked.includes(p.id)).map(p=>p.name),
         instructionNames:names,
-        hasCandidateTradeInstruction:names.some(n=>/^(buy|buySpl|buyNft|buyNftCore|buyT22|buyWns|buyCore|takeBid|takeBidMetaHash|takeBidFullMeta|takeBidLegacy|takeBidT22|takeBidWns|takeBidCore|sellNftTokenPool|sellNftTradePool)/i.test(n)),
+        candidateInstructionAccounts:candidateIx.filter(ix=>names.some(n=>/^(buy|buySpl|buyNft|buyNftCore|buyT22|buyWns|buyCore|takeBid|takeBidMetaHash|takeBidFullMeta|takeBidLegacy|takeBidT22|takeBidWns|takeBidCore|sellNftTokenPool|sellNftTradePool)/i.test(n))).map(ix=>({
+          programId:ix.programId||keys[ix.programIdIndex]||null,
+          accounts:(ix.accounts||[]).map((a,i)=>({index:i,pubkey:typeof a==='string'?a:(a.pubkey||null)}))
+        })),
         tokenBalanceDeltas:tokenDeltas(tx.meta),
+        nativeLamportDeltas,
+        systemTransfers:solTransfers,
         feeLamports:tx.meta?.fee??null
       }));
     }catch(e){errors++;console.log(JSON.stringify({stage:'backfill-transaction',signature:s.signature,error:e.message}));}
