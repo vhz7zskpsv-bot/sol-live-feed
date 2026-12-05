@@ -62,21 +62,13 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <button class="appTab active" data-app-tab="sales" type="button">Sales</button>
 <button class="appTab" data-app-tab="collections" type="button">Collection Directory</button>
 <button class="appTab" data-app-tab="rare" type="button">Rare Floor Radar</button>
-<button class="appTab" data-app-tab="arbitrage" type="button">Arbitrage</button>
-<button class="appTab" data-app-tab="traits" type="button">Traits & Bids</button>
 <button class="appTab" data-app-tab="mints" type="button">Mint Scanner</button>
-<button class="appTab" data-app-tab="wallet" type="button">Wallet</button>
-<button class="appTab" data-app-tab="overview" type="button">Overview</button>
 </nav>
 <div id="appTabPanels">
 <section class="appTabPanel active" id="app-tab-sales"></section>
 <section class="appTabPanel" id="app-tab-collections"></section>
 <section class="appTabPanel" id="app-tab-rare"></section>
-<section class="appTabPanel" id="app-tab-arbitrage"></section>
-<section class="appTabPanel" id="app-tab-traits"></section>
 <section class="appTabPanel" id="app-tab-mints"></section>
-<section class="appTabPanel" id="app-tab-wallet"></section>
-<section class="appTabPanel" id="app-tab-overview"></section>
 </div>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
 <div class="layout"><section class="panel"><div class="sectionHead"><h2>Collections</h2><span id="collectionCount">Loading…</span></div><div id="collections" class="collectionGrid"><div class="empty">Fetching live collection activity…</div></div><div id="allNotice" class="notice hidden"></div></section>
@@ -598,8 +590,7 @@ async function runRareFloorScan(){
 }
 function setupAppTabs(){
  const panels={
-  sales:$('app-tab-sales'),collections:$('app-tab-collections'),arbitrage:$('app-tab-arbitrage'),
-  traits:$('app-tab-traits'),mints:$('app-tab-mints'),wallet:$('app-tab-wallet'),overview:$('app-tab-overview'),rare:$('app-tab-rare')
+  sales:$('app-tab-sales'),collections:$('app-tab-collections'),mints:$('app-tab-mints'),rare:$('app-tab-rare')
  };
  const toolbar=document.querySelector('.toolbar');
  const filterGroups=toolbar?toolbar.querySelectorAll('.filters'):[];
@@ -607,14 +598,10 @@ function setupAppTabs(){
  const collectionPanel=$('collections').closest('.panel');
  const salesPanel=$('salesFeed').closest('.panel');
  const side=$('salesFeed').parentElement;
- const coveragePanel=side.querySelector('.panel:last-child');
- const arbPanel=$('arbGrid').closest('.panel');
  const mintPanel=$('launchGrid').closest('.panel');
- const traitPanel=$('traitSelector');
  const rarePanel=document.createElement('section');
  rarePanel.className='panel';
  rarePanel.innerHTML='<div class="sectionHead"><h2>Mythic & Legendary · Rare Floor Radar</h2><span>Manual · Read only</span></div><div class="rareTools"><div class="rareField"><label for="rareMinPrice">Minimum price (SOL)</label><input id="rareMinPrice" type="number" min="0" step="0.001" value="0.05"></div><div class="rareField"><label for="rareMaxPrice">Maximum price (SOL)</label><input id="rareMaxPrice" type="number" min="0.001" step="0.001" value="5"></div></div><div class="rareActions"><button class="rareScanButton" id="rareScanNow" type="button">Scan Now</button><span class="rareCardMeta">No automatic scanning or background polling</span></div><div id="rareStatus" class="rareStatus">Set a price range and tap Scan Now. No API scan runs until you press the button.</div><div id="rareNote" class="rareNote">The first version checks collections with recent sales in the existing 24-hour Magic Eden scanner snapshot to keep API usage low.</div><div id="rareResults" class="rareResults"><div class="empty">Ready for your first manual scan.</div></div><div class="sectionHead"><h2>Scan History</h2><span>Saved on this device</span></div><div id="rareHistory" class="rareHistory">No previous scans on this device.</div></section>';
- const walletBox=document.querySelector('.walletBox');
  const detail=$('detail');
  const directoryPanel=document.createElement('section');
  directoryPanel.className='panel';
@@ -624,14 +611,10 @@ function setupAppTabs(){
  if(filterGroups[1])panels.collections.appendChild(filterGroups[1]);
  panels.collections.appendChild(directoryPanel);
  panels.collections.appendChild(collectionPanel);
- panels.arbitrage.appendChild(arbPanel);
- panels.traits.appendChild(traitPanel);
  panels.rare.appendChild(rarePanel);
  $('rareScanNow').addEventListener('click',runRareFloorScan);
  renderRareHistory();
  panels.mints.appendChild(mintPanel);
- if(walletBox)panels.wallet.appendChild(walletBox);
- if(coveragePanel)panels.overview.appendChild(coveragePanel);
  if(detail)panels.collections.appendChild(detail);
  if(toolbar)toolbar.remove();
  if(layout)layout.remove();
@@ -686,8 +669,7 @@ async function loadDirectoryPage(){
  }catch(error){results.innerHTML='<div class="empty">Could not load directory: '+escapeHtml(error.message)+'</div>'}
 }
 
-setupAppTabs();loadMarket();restoreLaunches();loadArbitrage();
+setupAppTabs();loadMarket();restoreLaunches();
 $('scanMintsNow').addEventListener('click',scanLaunchesManually);
 setInterval(()=>{if(!document.hidden)loadMarket({silent:true});},15000);
-setInterval(()=>{if(!document.hidden)loadArbitrage();},30000);
 </script></body></html>
