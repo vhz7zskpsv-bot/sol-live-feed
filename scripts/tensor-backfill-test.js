@@ -93,6 +93,34 @@ async function main(){
             currentPriceSOL:Number(raw.readBigUInt64LE(9))/1e9};
         } catch { return null; }
       }).filter(Boolean).slice(0,12);
+      const tcompDiscriminator=crypto.createHash('sha256').update('global:tcomp_noop').digest().subarray(0,8);
+      const marketplaceEvents=allIx.filter(ix=>ix.programId===PROGRAMS[0].id&&typeof ix.data==='string').map(ix=>{
+        try {
+          const raw=decodeBase58(ix.data);
+          if(raw.length<9 || !raw.subarray(0,8).equals(tcompDiscriminator)) return null;
+          const variant=raw.readUInt8(8);
+          if(variant!==1) return {variant,event:'Maker'};
+          let offset=9+32; // taker pubkey
+          const bidTag=raw.readUInt8(offset++);
+          if(bidTag===1) offset+=32; else if(bidTag!==0) return null;
+          const targetVariant=raw.readUInt8(offset++);
+          offset+=32; // targetId
+          const fieldTag=raw.readUInt8(offset++);
+          if(fieldTag===1) offset+=1; else if(fieldTag!==0) return null; // Field enum
+          const fieldIdTag=raw.readUInt8(offset++);
+          if(fieldIdTag===1) offset+=32; else if(fieldIdTag!==0) return null;
+          if(raw.length<offset+8+4+8*4) return null;
+          const amount=raw.readBigUInt64LE(offset); offset+=8;
+          const quantity=raw.readUInt32LE(offset); offset+=4;
+          const tcompFee=raw.readBigUInt64LE(offset); offset+=8;
+          const takerBrokerFee=raw.readBigUInt64LE(offset); offset+=8;
+          const makerBrokerFee=raw.readBigUInt64LE(offset); offset+=8;
+          const creatorFee=raw.readBigUInt64LE(offset);
+          return {variant,event:'Taker',targetVariant,amountLamports:Number(amount),amountSOL:Number(amount)/1e9,
+            quantity,tcompFeeLamports:Number(tcompFee),takerBrokerFeeLamports:Number(takerBrokerFee),
+            makerBrokerFeeLamports:Number(makerBrokerFee),creatorFeeLamports:Number(creatorFee)};
+        } catch { return null; }
+      }).filter(Boolean).slice(0,12);
       console.log(JSON.stringify({
         stage:'backfill-transaction',signature:s.signature,slot:tx.slot,blockTime:tx.blockTime||s.blockTime||null,
         sourcePrograms:unique.filter(x=>x.signature===s.signature).map(x=>x.program),
@@ -101,6 +129,7 @@ async function main(){
         instructionNames:names,
         relevantLogs:logs.filter(line=>/BuySell|Program data|Program log/.test(line)).slice(-30),
         ammEvents,
+        marketplaceEvents,
         candidateInstructionAccounts:candidateIx.filter(ix=>names.some(n=>/^(buy|buySpl|buyNft|buyNftCore|buyT22|buyWns|buyCore|takeBid|takeBidMetaHash|takeBidFullMeta|takeBidLegacy|takeBidT22|takeBidWns|takeBidCore|sellNftTokenPool|sellNftTradePool)/i.test(n))).map(ix=>({
           programId:ix.programId||keys[ix.programIdIndex]||null,
           accounts:(ix.accounts||[]).map((a,i)=>({index:i,pubkey:typeof a==='string'?a:(a.pubkey||null)}))
