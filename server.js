@@ -439,11 +439,11 @@ async function scanRecentSolanaMintsFree() {
       continue;
     }
     try {
-      const countResult = await quicknodeRpc('getAssetsByGroup', {
-        groupKey:'collection', groupValue:group.collectionAddress, page:1, limit:1
+      const countResult = await quicknodeRpc('getGrouping', {
+        groupKey:'collection', groupValue:group.collectionAddress
       });
-      if (Number.isFinite(Number(countResult?.total))) {
-        group.mintedCount = Number(countResult.total);
+      if (Number.isFinite(Number(countResult?.group_size))) {
+        group.mintedCount = Number(countResult.group_size);
         group.mintedCountSource = 'QuickNode DAS collection index';
       } else {
         group.mintedCount = group.observedMints;
