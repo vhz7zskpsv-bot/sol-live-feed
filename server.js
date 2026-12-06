@@ -1182,7 +1182,7 @@ function recordMagicEdenActivitySale(item, collection) {
     mint, collectionAddress: collectionMeta.collectionAddress, collectionSymbol: symbol,
     collectionMeta, nftAmount: 1,
     price: price === null ? null : Number(price),
-    priceCurrency: item.currency || item.paymentSymbol || item.priceCurrency || (item.priceInfo?.solPrice ? 'SOL' : 'SOL'),
+    priceCurrency: item.currency || item.paymentSymbol || item.priceCurrency || 'SOL',
     priceCurrencyMint: item.currencyMint || item.paymentMint || item.priceInfo?.solPrice?.address || null,
     buyer: item.buyer || null,
     seller: item.seller || null,
@@ -1215,20 +1215,25 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         rows = Array.isArray(payload) ? payload : findListingRows(payload);
         magicEdenProgramActivityCache.set(cacheKey, { at: Date.now(), rows });
       }
-      const delegatedM2Buy = result.program === 'M2' && result.instructionNames?.includes('buyV2');
-      const m2Participants = delegatedM2Buy && result.marketplaceParticipants?.buyer === transfer.to
+      if (result.slot === undefined || result.slot === null) continue;
+      const m2Participants = result.program === 'M2' && result.marketplaceParticipants?.buyer === transfer.to
         ? result.marketplaceParticipants : null;
       const activity = findMatchingMagicEdenSaleActivity(rows, {
         signature: result.signature, mint: transfer.mint,
-        from: delegatedM2Buy ? (m2Participants?.seller || null) : transfer.from,
+        from: m2Participants?.seller || transfer.from,
         to: m2Participants?.buyer || transfer.to, slot: result.slot
       });
       if (!activity) continue;
-      if (activity.slot !== undefined && activity.slot !== null && result.slot !== null &&
-          Number(activity.slot) !== Number(result.slot)) continue;
 
-      const tokenPayload = await magicEdenGet('/tokens/' + encodeURIComponent(cacheKey));
-      const token = tokenPayload?.token || tokenPayload?.nft || tokenPayload?.item || tokenPayload || {};
+      // Token name/image are optional enrichment. A metadata endpoint failure
+      // must not suppress a sale already verified by exact activity + chain data.
+      let token = {};
+      try {
+        const tokenPayload = await magicEdenGet('/tokens/' + encodeURIComponent(cacheKey));
+        token = tokenPayload?.token || tokenPayload?.nft || tokenPayload?.item || tokenPayload || {};
+      } catch (metadataError) {
+        console.warn('Magic Eden token metadata unavailable for verified sale:', cacheKey, metadataError.message);
+      }
       const collectionSymbol = String(activity.collectionSymbol || activity.collection_symbol || token.collectionSymbol || '');
       const collectionDetails = collectionSymbol ? await getMagicEdenCollectionDetails(collectionSymbol) : null;
       const collection = {
@@ -1249,7 +1254,7 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
           mint: transfer.mint,
           name: token.name || token.title || activity.name || activity.tokenName || null
         },
-        priceCurrency: activity.priceCurrency || activity.currency || (activity.priceInfo?.solPrice ? 'SOL' : 'SOL'),
+        priceCurrency: activity.priceCurrency || activity.currency || 'SOL',
         verifiedBy: 'finalized-onchain-transfer+magiceden-exact-activity'
       }, collection);
       saveMagicEdenScannerState();
