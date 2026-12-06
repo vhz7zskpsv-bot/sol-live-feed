@@ -124,6 +124,23 @@ async function fetchVerifiedTransaction(signature) {
       slot: row.slot, mint: row.tokenMint, buyer: row.buyer, seller: row.seller,
       price: row.price, priceInfo: row.priceInfo
     }));
+    const m2SaleRow = recentSaleRows.find(row => row.source === 'magiceden_v2') || null;
+    if (m2SaleRow?.signature) {
+      try {
+        const m2Transaction = await fetchVerifiedTransaction(m2SaleRow.signature);
+        const m2Result = inspectProgramTransaction(m2Transaction, PROGRAMS.M2, m2SaleRow.signature);
+        console.log('Magic Eden v2 M2 transaction probe:', JSON.stringify({
+          activity: m2SaleRow,
+          classification: m2Result.classification,
+          instructionNames: m2Result.instructionNames,
+          saleInstructionNames: m2Result.saleInstructionNames,
+          nftTransfers: m2Result.nftTransfers,
+          paymentEvidence: m2Result.paymentEvidence
+        }));
+      } catch (error) {
+        console.log('Magic Eden v2 M2 transaction probe unavailable:', error.message);
+      }
+    }
     console.log('Magic Eden token activity probe:', JSON.stringify({
       status: activityResponse.status,
       bodyType: Array.isArray(activityBody) ? 'array' : typeof activityBody,
