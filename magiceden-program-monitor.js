@@ -169,7 +169,7 @@ function findNftOwnershipChanges(pre, post) {
 
 function isRetryableRpcError(error) {
   const status = Number(error?.status) || 0;
-  return status === 429 || status >= 500 || /timeout|network|fetch failed|socket|econnreset|temporarily unavailable/i.test(String(error?.message || ''));
+  return status === 429 || status >= 500 || /timeout|timed out|abort|network|fetch failed|socket|econnreset|etimedout|eai_again|enotfound|temporarily unavailable/i.test(String(error?.message || ''));
 }
 
 function findMatchingMagicEdenSaleActivity(rows, expected) {
