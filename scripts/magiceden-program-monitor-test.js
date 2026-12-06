@@ -3,6 +3,32 @@ const {
   PROGRAMS, SALE_INSTRUCTIONS, anchorDiscriminator, inspectProgramTransaction
 } = require('../magiceden-program-monitor');
 
+// Keep the decoder's instruction inventory pinned to the public ME Foundation
+// M2 IDLs and MMM program handlers reviewed for this implementation.
+assert.deepEqual(SALE_INSTRUCTIONS.M2, [
+  'executeSaleV2', 'mip1ExecuteSaleV2', 'ocpExecuteSaleV2'
+]);
+assert.deepEqual(SALE_INSTRUCTIONS.MMM, [
+  'solFulfillBuy', 'solFulfillSell',
+  'solOcpFulfillBuy', 'solOcpFulfillSell',
+  'solMip1FulfillSell', 'solMip1FulfillBuy',
+  'solExtFulfillSell', 'solExtFulfillBuy',
+  'solMplCoreFulfillSell', 'solMplCoreFulfillBuy',
+  'cnftFulfillBuy'
+]);
+assert.deepEqual(NON_SALE_INSTRUCTIONS.M2, [
+  'withdrawFromTreasury', 'updateAuctionHouse', 'createAuctionHouse', 'withdrawByMmm',
+  'sell', 'cancelSell', 'buy', 'buyV2', 'cancelBuy', 'deposit', 'withdraw',
+  'mip1Sell', 'mip1CancelSell', 'ocpSell', 'ocpCancelSell'
+]);
+assert.deepEqual(NON_SALE_INSTRUCTIONS.MMM, [
+  'createPool', 'updatePool', 'updateAllowlists', 'solClosePool',
+  'solDepositBuy', 'solWithdrawBuy', 'withdrawSell', 'depositSell',
+  'ocpDepositSell', 'ocpWithdrawSell', 'mip1DepositSell', 'mip1WithdrawSell',
+  'mplCoreDepositSell', 'mplCoreWithdrawSell',
+  'closeIfBalanceInvalid', 'setSharedEscrow', 'extDepositSell', 'extWithdrawSell'
+]);
+
 function encodeBase58(buffer) {
   const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   let number = BigInt('0x' + buffer.toString('hex'));
