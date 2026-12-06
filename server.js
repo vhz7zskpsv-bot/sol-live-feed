@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
-const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity } = require('./magiceden-program-monitor');
+const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
 
 const app = express();
@@ -286,6 +286,36 @@ async function postSolanaRpc(url, method, params, extraHeaders = {}) {
   return payload.result;
 }
 
+let tatumRpcQueue = Promise.resolve();
+let tatumRpcLastStartedAt = 0;
+const TATUM_RPC_MIN_INTERVAL_MS = 1100;
+
+async function tatumRpc(method, params) {
+  if (!TATUM_MAINNET_API_KEY) throw new Error('TATUM_MAINNET_API_KEY is not configured');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const scheduled = tatumRpcQueue.then(async () => {
+      const wait = Math.max(0, TATUM_RPC_MIN_INTERVAL_MS - (Date.now() - tatumRpcLastStartedAt));
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      tatumRpcLastStartedAt = Date.now();
+    });
+    tatumRpcQueue = scheduled.catch(() => {});
+    await scheduled;
+    try {
+      return await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
+        'x-api-key': TATUM_MAINNET_API_KEY
+      });
+    } catch (error) {
+      if (!isRetryableRpcError(error) || attempt === 2) throw error;
+      const backoffMs = 1500 * (2 ** attempt);
+      console.warn('Tatum Mainnet RPC transient failure; retrying through shared rate limiter', {
+        method, status: error.status || 'network', attempt: attempt + 1, backoffMs
+      });
+      await new Promise(resolve => setTimeout(resolve, backoffMs));
+    }
+  }
+  throw new Error('Tatum Mainnet RPC retry attempts exhausted');
+}
+
 async function solanaPublicRpcRequest(method, params) {
   const wait = Math.max(0, 900 - (Date.now() - solanaRpcLastStartedAt));
   if (wait) await new Promise(resolve => setTimeout(resolve, wait));
@@ -319,9 +349,7 @@ async function solanaPublicRpcRequest(method, params) {
     console.warn('Solana public RPC failed; trying Tatum Mainnet RPC fallback', {
       method, primaryStatus: primaryError?.status || 'network'
     });
-    const result = await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
-      'x-api-key': TATUM_MAINNET_API_KEY
-    });
+    const result = await tatumRpc(method, params);
     console.info('Tatum Mainnet RPC fallback succeeded', { method });
     return result;
   } catch (fallbackError) {
@@ -1251,7 +1279,14 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         console.warn('Magic Eden token metadata unavailable for verified sale:', cacheKey, metadataError.message);
       }
       const collectionSymbol = String(activity.collectionSymbol || activity.collection_symbol || token.collectionSymbol || '');
-      const collectionDetails = collectionSymbol ? await getMagicEdenCollectionDetails(collectionSymbol) : null;
+      let collectionDetails = null;
+      if (collectionSymbol) {
+        try {
+          collectionDetails = await getMagicEdenCollectionDetails(collectionSymbol);
+        } catch (collectionError) {
+          console.warn('Magic Eden collection metadata unavailable for verified sale:', collectionSymbol, collectionError.message);
+        }
+      }
       const collection = {
         symbol: collectionSymbol,
         name: collectionDetails?.name || collectionSymbol || 'Unknown Collection',
@@ -2017,7 +2052,7 @@ async function loadData(path,label){
 
 const magicEdenProgramMonitor = {
   enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
-  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0, promotedSales: 0, enrichmentErrors: 0,
+  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0, requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0,
   queues: { M2: [], MMM: [] }, seen: new Set(), recent: []
 };
 const PROGRAM_SCAN_INTERVAL_MS = 120000;
@@ -2029,10 +2064,7 @@ function waitForProgramScan(ms) {
 }
 
 async function tatumProgramRpc(method, params) {
-  if (!TATUM_MAINNET_API_KEY) throw new Error('TATUM_MAINNET_API_KEY is not configured');
-  return postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
-    'x-api-key': TATUM_MAINNET_API_KEY
-  });
+  return tatumRpc(method, params);
 }
 
 async function runMagicEdenProgramMonitor() {
@@ -2054,8 +2086,9 @@ async function runMagicEdenProgramMonitor() {
           });
           magicEdenProgramMonitor.scannedSignatures++;
         }
-        while (magicEdenProgramMonitor.queues[label].length > 100) {
-          magicEdenProgramMonitor.queues[label].shift();
+        while (magicEdenProgramMonitor.queues[label].length > 250) {
+          const dropped = magicEdenProgramMonitor.queues[label].shift();
+          if (dropped?.signature) magicEdenProgramMonitor.seen.delete(label + '|' + dropped.signature);
           magicEdenProgramMonitor.droppedQueueItems++;
         }
       } catch (error) {
@@ -2074,6 +2107,11 @@ async function runMagicEdenProgramMonitor() {
             queued.signature,
             { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }
           ]);
+          if (!transaction) {
+            const unavailable = new Error('Solana RPC has not indexed this transaction yet');
+            unavailable.status = 503;
+            throw unavailable;
+          }
           const result = inspectProgramTransaction(transaction, queued.programId, queued.signature);
           if (!result.slot) result.slot = queued.slot;
           if (!result.blockTime) result.blockTime = queued.blockTime;
@@ -2087,7 +2125,21 @@ async function runMagicEdenProgramMonitor() {
         } catch (error) {
           magicEdenProgramMonitor.failedTransactions++;
           magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
-          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message);
+          const attempts = Number(queued.attempts || 0);
+          if (isRetryableRpcError(error) && attempts < 5) {
+            queued.attempts = attempts + 1;
+            magicEdenProgramMonitor.queues[label].push(queued);
+            magicEdenProgramMonitor.requeuedTransactions++;
+            while (magicEdenProgramMonitor.queues[label].length > 250) {
+              const dropped = magicEdenProgramMonitor.queues[label].shift();
+              if (dropped?.signature) magicEdenProgramMonitor.seen.delete(label + '|' + dropped.signature);
+              magicEdenProgramMonitor.droppedQueueItems++;
+            }
+          } else {
+            magicEdenProgramMonitor.seen.delete(label + '|' + queued.signature);
+          }
+          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message,
+            isRetryableRpcError(error) && attempts < 5 ? '(queued for retry)' : '');
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
         await waitForProgramScan(450);
@@ -2123,6 +2175,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       scannedSignatures: magicEdenProgramMonitor.scannedSignatures,
       fetchedTransactions: magicEdenProgramMonitor.fetchedTransactions,
       failedTransactions: magicEdenProgramMonitor.failedTransactions,
+      requeuedTransactions: magicEdenProgramMonitor.requeuedTransactions,
       promotedSales: magicEdenProgramMonitor.promotedSales,
       enrichmentErrors: magicEdenProgramMonitor.enrichmentErrors,
       queued: Object.fromEntries(Object.entries(magicEdenProgramMonitor.queues).map(([key, value]) => [key, value.length])),
