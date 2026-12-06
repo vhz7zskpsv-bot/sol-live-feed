@@ -578,6 +578,7 @@ async function magicEdenGet(path, query = {}) {
 
         const error = new Error(body?.error || body?.message || 'Magic Eden returned HTTP ' + response.status);
         error.status = response.status;
+        error.details = body;
         if (response.status !== 429 && response.status < 500) throw error;
         if (attempt === 3) throw error;
 
@@ -1201,7 +1202,10 @@ async function scanMagicEdenCollection(collection) {
       )),
       {
         cutoff,
-        limit: 1000,
+        // Keep requests compatible with the live public endpoint: 1,000-row
+        // requests currently return HTTP 400 in production. Three 100-row pages
+        // preserve the same per-pass ceiling as before while confirming paging.
+        limit: 100,
         // Keep each collection scan bounded: the shared ME lane is paced at 550ms
         // and serves both the hot scanner and the full directory scanner.
         // Three 1,000-row pages cover up to 3,000 newest activities per pass;
@@ -1226,7 +1230,7 @@ async function scanMagicEdenCollection(collection) {
   } catch (error) {
     magicEdenScanner.errors.push(symbol + ': ' + error.message);
     if (magicEdenScanner.errors.length > 40) magicEdenScanner.errors.shift();
-    console.error('Magic Eden activity lookup failed for', symbol, error.status || 'network', error.message);
+    console.error('Magic Eden activity lookup failed for', symbol, error.status || 'network', error.message, error.details ? JSON.stringify(error.details).slice(0, 500) : '');
   }
 
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
