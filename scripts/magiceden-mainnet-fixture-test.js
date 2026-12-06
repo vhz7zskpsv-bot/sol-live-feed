@@ -90,6 +90,32 @@ async function fetchVerifiedTransaction(signature) {
       .map(ix => ({ accounts: ix.accounts || null, data: ix.data || null, parsed: ix.parsed || null }));
     console.log('Raw MPL Core transfer instructions:', JSON.stringify(coreInstructions));
     const result = inspectProgramTransaction(transaction, PROGRAMS.MMM, signature);
+
+    // Probe the documented public token-activity endpoint for an authoritative
+    // Magic Eden sale row keyed by the same finalized transaction signature.
+    const mint = result.nftTransfers.find(item => item.standard === 'metaplex-core')?.mint;
+    const activityResponse = await fetch(
+      'https://api-mainnet.magiceden.dev/v2/tokens/' + encodeURIComponent(mint) + '/activities?offset=0&limit=100',
+      { headers: { accept: 'application/json' } }
+    );
+    const activityBody = activityResponse.ok ? await activityResponse.json() : null;
+    const activityRows = Array.isArray(activityBody) ? activityBody :
+      Array.isArray(activityBody?.activities) ? activityBody.activities :
+      Array.isArray(activityBody?.results) ? activityBody.results :
+      Array.isArray(activityBody?.data) ? activityBody.data : [];
+    const matchingActivity = activityRows.find(row =>
+      [row.signature, row.txSignature, row.tx_signature, row.transaction_id, row.txid]
+        .some(value => String(value || '') === signature)
+    ) || null;
+    console.log('Magic Eden token activity probe:', JSON.stringify({
+      status: activityResponse.status,
+      bodyType: Array.isArray(activityBody) ? 'array' : typeof activityBody,
+      rowCount: activityRows.length,
+      firstRowKeys: activityRows[0] ? Object.keys(activityRows[0]) : [],
+      firstRow: activityRows[0] || null,
+      matchingSignature: Boolean(matchingActivity),
+      matchingActivity
+    }));
     assert.ok(
       result.saleInstructionNames.includes('solMplCoreFulfillBuy'),
       'Expected real MMM solMplCoreFulfillBuy instruction for ' + signature
