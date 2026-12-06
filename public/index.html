@@ -462,6 +462,8 @@ async function loadTensorSales(){
 }
 async function loadMarket(options={}){
  const silent=Boolean(options.silent);
+ // Poll Tensor independently even if the Magic Eden request is still in flight or fails.
+ loadTensorSales();
  if(marketRequest){if(!silent)marketRefreshQueued=true;return;}
  marketRequest=true;
  // Background polling must not wipe the visible sales/collection list.
@@ -478,7 +480,8 @@ async function loadMarket(options={}){
   $('activeCount').textContent=active.length.toLocaleString();$('salesCount').textContent=latestSales.length.toLocaleString();
   $('volumeSol').textContent=money(active.reduce((sum,c)=>sum+Number(c.volumeSol||0),0));
   $('saleWindow').textContent='Last '+(selectedMinutes===1440?'24h':selectedMinutes+'m');
-  renderCollections();renderSales();marketLoaded=true;loadTensorSales();
+  renderCollections();renderSales();marketLoaded=true;
+  $('magicEdenSalesStatus').textContent='Magic Eden only · '+latestSales.length+' decoded sales · '+Number((data.salesDiagnostics||{}).sampledCollections||0)+' collections sampled · '+(data.salesDiagnostics?.scanProgress?.percent??0)+'% scan progress';
   const diag=data.salesDiagnostics||{};const diagText='Magic Eden sample window '+selectedMinutes+'m: '+Number(diag.decodedSales||0)+' Magic Eden sale events; '+Number(diag.groupsResolvedToCollections||0)+' groups resolved to collection identity; '+Number(diag.groupsResolvedToMagicEden||0)+' mapped to Magic Eden collection pages; '+Number(diag.groupsNotMatchedToCollections||0)+' unresolved groups.';const samples=(diag.unresolvedSamples||[]).slice(0,3).map(x=>'Unmatched NFT ticker '+(x.nftSymbol||'unknown')+' ('+Number(x.salesCount||0)+' sale(s))').join('; ');const errs=Object.entries(data.providerErrors||{}).filter(x=>x[1]).map(x=>x[0]+': '+x[1]);const note=[diagText,diag.note,samples,...(data.limitations||[]),...(errs.length?['Provider issue — '+errs.join(' | ')]:[])].filter(Boolean).join(' ');$('allNotice').textContent=note;$('allNotice').classList.toggle('hidden',!note);
  }catch(e){
   // Keep the last good data visible if a quiet background refresh fails.
