@@ -24,6 +24,7 @@ async function fetchRecentActivityPages(fetchPage, options = {}) {
   let pages = 0;
   let rowsFetched = 0;
   let truncated = false;
+  let finished = false;
 
   while (pages < maxPages) {
     const rows = await fetchPage(offset, limit);
@@ -32,13 +33,13 @@ async function fetchRecentActivityPages(fetchPage, options = {}) {
     rowsFetched += pageRows.length;
     if (typeof options.onPage === 'function') await options.onPage(pageRows, { offset, page: pages });
 
-    if (pageRows.length < limit) break;
+    if (pageRows.length < limit) { finished = true; break; }
     const oldestTimestamp = activityTimestamp(pageRows[pageRows.length - 1]);
-    if (oldestTimestamp !== null && oldestTimestamp < cutoff) break;
+    if (oldestTimestamp !== null && oldestTimestamp < cutoff) { finished = true; break; }
     offset += limit;
   }
 
-  if (pages === maxPages && rowsFetched >= pages * limit) truncated = true;
+  if (!finished && pages === maxPages && rowsFetched >= pages * limit) truncated = true;
   return { pages, rowsFetched, truncated };
 }
 
