@@ -1578,13 +1578,12 @@ app.get('/api/market/collections', async (req, res) => {
       note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. This endpoint contains Magic Eden sales only; Tensor sales are available from the separate Tensor Sales endpoint.') };
     res.json({ success:true, minutes, collections, activeCollections:collections.length, directoryCount:collections.length,
       directoryPages:1, directoryHasMore:false, sales:salesData.sales, salesDiagnostics, providerErrors:{},
-      sources:{ sales:'Magic Eden collection activity + Bitquery, alongside Tensor Marketplace and AMM live WebSocket trades (public Solana RPC)', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
+      sources:{ sales:'Magic Eden collection activity only', tensorSales:'Separate Tensor Marketplace + AMM live WebSocket observer via public Solana RPC', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
       limitations:[
         'Collection cards are grouped by Magic Eden collection symbol or on-chain collection address, never by an individual NFT name.',
         'Magic Eden public read endpoints are rate-limited; collection metadata is cached.',
         'Unresolved assets remain in recent sales and diagnostics but are not shown as collections.',
         'Magic Eden collection activity is limited to the current directory scan and 100 activity rows per collection request.',
-        
       ] });
   } catch (error) {
     console.error('NFT marketplace feed failed:', error.status || 'network', error.message);
