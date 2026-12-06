@@ -570,7 +570,6 @@ function setupAppTabs(){
  const filterGroups=toolbar?toolbar.querySelectorAll('.filters'):[];
  const layout=document.querySelector('.layout');
  const collectionPanel=$('collections').closest('.panel');
- const salesPanel=$('salesFeed').closest('.panel');
  const side=$('salesFeed').parentElement;
  const mintPanel=$('launchGrid').closest('.panel');
  const detail=$('detail');
@@ -578,7 +577,8 @@ function setupAppTabs(){
  directoryPanel.className='panel';
  directoryPanel.innerHTML='<div class="sectionHead"><h2>Full Collection Directory</h2><span id="directoryCount">Loading…</span></div><div class="directoryTools"><input id="directorySearch" type="search" placeholder="Search every Magic Eden collection…"></div><div class="directoryMeta" id="directoryMeta">Loading collection directory…</div><div class="directoryList" id="directoryResults"></div><div class="directoryPager"><button id="directoryPrev" type="button" disabled>← Previous</button><span id="directoryPageLabel">Page 1</span><button id="directoryNext" type="button" disabled>Next →</button></div>';
  if(filterGroups[0])panels.sales.appendChild(filterGroups[0]);
- panels.sales.appendChild(salesPanel);
+ // Move the complete sales sidebar so Magic Eden and Tensor panels stay together.
+ panels.sales.appendChild(side);
  if(filterGroups[1])panels.collections.appendChild(filterGroups[1]);
  panels.collections.appendChild(directoryPanel);
  panels.collections.appendChild(collectionPanel);
