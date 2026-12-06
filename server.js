@@ -1214,6 +1214,9 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         const payload = await magicEdenGet('/tokens/' + encodeURIComponent(cacheKey) + '/activities', { offset: 0, limit: 100 });
         rows = Array.isArray(payload) ? payload : findListingRows(payload);
         magicEdenProgramActivityCache.set(cacheKey, { at: Date.now(), rows });
+        while (magicEdenProgramActivityCache.size > 500) {
+          magicEdenProgramActivityCache.delete(magicEdenProgramActivityCache.keys().next().value);
+        }
       }
       if (result.slot === undefined || result.slot === null) continue;
       const m2Participants = result.program === 'M2' && result.marketplaceParticipants?.buyer === transfer.to
@@ -1224,6 +1227,19 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         to: m2Participants?.buyer || transfer.to, slot: result.slot
       });
       if (!activity) continue;
+      const verifiedIdentity = result.signature + '|' + transfer.mint;
+      const priorVerifiedSale = magicEdenScanner.salesById.get(verifiedIdentity);
+      if (priorVerifiedSale?.verifiedBy) {
+        result.feedPromotion = 'already_verified';
+        result.promotedSale = {
+          signature: result.signature, mint: transfer.mint,
+          seller: priorVerifiedSale.seller || activity.seller || transfer.from,
+          buyer: priorVerifiedSale.buyer || activity.buyer || transfer.to,
+          collectionSymbol: priorVerifiedSale.collectionSymbol || activity.collectionSymbol || null,
+          price: priorVerifiedSale.price ?? Number(activity.price), currency: 'SOL', slot: result.slot
+        };
+        return result.promotedSale;
+      }
 
       // Token name/image are optional enrichment. A metadata endpoint failure
       // must not suppress a sale already verified by exact activity + chain data.
