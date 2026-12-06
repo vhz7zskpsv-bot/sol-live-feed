@@ -55,7 +55,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 </div>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
 <div class="layout"><section class="panel"><div class="sectionHead"><h2>Collections</h2><span id="collectionCount">Loading…</span></div><div id="collections" class="collectionGrid"><div class="empty">Fetching live collection activity…</div></div><div id="allNotice" class="notice hidden"></div></section>
-<aside class="side"><section class="panel"><div class="sectionHead"><h2>Latest sales</h2><span id="saleWindow">Last 15m</span></div><div id="salesFeed" class="salesList"><div class="empty">Loading real sales…</div></div></section><section class="panel"><div class="sectionHead"><h2>Coverage</h2><span>Source status</span></div><div style="padding:0 15px 15px;color:#91a6c2;font-size:11px;line-height:1.8"><div>● <b style="color:var(--green)">Magic Eden public API</b> — collection activity + global indexed trades</div><div>● <b style="color:var(--green)">Tensor Marketplace + AMM</b> — completed trades from live Solana WebSocket/RPC decoding</div><div>● <b style="color:var(--green)">Solana public RPC</b> — sampled NFT mint discovery</div><div>○ <b style="color:#d5b778">QuickNode DAS</b> — metadata hydration for discovered mints</div><div>○ Chadbot — not used as a data provider</div></div></section></aside></div>
+<aside class="side"><section class="panel"><div class="sectionHead"><h2>Magic Eden Sales</h2><span id="saleWindow">Last 15m</span></div><div id="salesFeed" class="salesList"><div class="empty">Loading Magic Eden sales…</div></div><div class="tensorStatus" id="magicEdenSalesStatus">Independent Magic Eden collection-activity feed</div></section><section class="panel"><div class="sectionHead"><h2>Tensor Sales</h2><span id="tensorSalesWindow">Last 15m</span></div><div id="tensorSalesFeed" class="salesList"><div class="empty">Loading Tensor sales…</div></div><div class="tensorStatus" id="tensorSalesStatus">Independent live Tensor Marketplace + AMM observer</div></section><section class="panel"><div class="sectionHead"><h2>Coverage</h2><span>Separate sources</span></div><div style="padding:0 15px 15px;color:#91a6c2;font-size:11px;line-height:1.8"><div>● <b style="color:var(--green)">Magic Eden public API</b> — its own sales scanner and collection directory</div><div>● <b style="color:var(--green)">Tensor Marketplace + AMM</b> — its own live WebSocket/RPC sales observer</div><div>● <b style="color:var(--green)">Solana public RPC</b> — sampled NFT mint discovery</div><div>○ <b style="color:#d5b778">QuickNode DAS</b> — metadata hydration for discovered mints</div><div>○ Chadbot — not used as a data provider</div></div></section></aside></div>
 
 <section class="panel traitPanel" id="traitSelector">
 <div class="sectionHead"><h2>Trait Selector · Magic Eden</h2><span>Free public data · Read only</span></div>
@@ -78,7 +78,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 </main>
 <script>
 let traitFilterTimer=null, traitLoadRequest=0;
-let selectedMinutes=15, allCollections=[], latestSales=[], latestSalesDiagnostics=null, marketRequest=false, marketRefreshQueued=false, marketLoaded=false, currentCollectionSymbol='', currentDetailTab='listings';
+let selectedMinutes=15, allCollections=[], latestSales=[], latestSalesDiagnostics=null, latestTensorSales=[], tensorSalesStatus=null, marketRequest=false, marketRefreshQueued=false, marketLoaded=false, currentCollectionSymbol='', currentDetailTab='listings';
 const $=id=>document.getElementById(id);
 function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function short(v){if(!v)return '—';const s=String(v);return s.length>13?s.slice(0,5)+'…'+s.slice(-5):s}
@@ -442,7 +442,23 @@ async function scanLaunchesManually(){
  finally{mintScanPolling=false;button.disabled=false;button.textContent='Scan Now';}
 }
 function renderSales(){
- $('salesFeed').innerHTML=latestSales.length?latestSales.map(s=>{const href=s.mint?((String(s.marketplace||'').toLowerCase().includes('tensor')?'https://www.tensor.trade/item/':'https://magiceden.io/item-details/')+encodeURIComponent(s.mint)):'';const tag=href?'a':'div';const target=href?' target="_blank" rel="noopener noreferrer" href="'+escapeHtml(href)+'"':'';return '<'+tag+' class="sale"'+target+'><div><div class="saleName">'+escapeHtml(s.name||s.symbol)+'</div><div class="saleSub">'+escapeHtml(s.marketplace||'Magic Eden')+' · '+short(s.mint)+'</div></div><div><div class="salePrice">'+money(s.price)+' '+escapeHtml(s.priceCurrency||'')+'</div><div class="saleTime">'+timeAgo(s.time)+'</div></div></'+tag+'>'}).join(''):'<div class="empty">'+escapeHtml(latestSalesDiagnostics?.note||'No decoded sales returned for this window.')+'</div>';
+ $('salesFeed').innerHTML=latestSales.length?latestSales.map(s=>{const href=s.mint?'https://magiceden.io/item-details/'+encodeURIComponent(s.mint):'';const tag=href?'a':'div';const target=href?' target="_blank" rel="noopener noreferrer" href="'+escapeHtml(href)+'"':'';return '<'+tag+' class="sale"'+target+'><div><div class="saleName">'+escapeHtml(s.name||s.symbol)+'</div><div class="saleSub">Magic Eden · '+short(s.mint)+'</div></div><div><div class="salePrice">'+money(s.price)+' '+escapeHtml(s.priceCurrency||'')+'</div><div class="saleTime">'+timeAgo(s.time)+'</div></div></'+tag+'>'}).join(''):'<div class="empty">'+escapeHtml(latestSalesDiagnostics?.note||'No Magic Eden sales returned for this window.')+'</div>';
+}
+function renderTensorSales(){
+ $('tensorSalesFeed').innerHTML=latestTensorSales.length?latestTensorSales.map(s=>{const href=s.mint?'https://www.tensor.trade/item/'+encodeURIComponent(s.mint):'';const tag=href?'a':'div';const target=href?' target="_blank" rel="noopener noreferrer" href="'+escapeHtml(href)+'"':'';return '<'+tag+' class="sale"'+target+'><div><div class="saleName">'+escapeHtml(s.name||s.symbol||'Unknown NFT')+'</div><div class="saleSub">Tensor · '+short(s.mint)+'</div></div><div><div class="salePrice">'+money(s.price)+' '+escapeHtml(s.priceCurrency||'SOL')+'</div><div class="saleTime">'+timeAgo(s.time)+'</div></div></'+tag+'>'}).join(''):'<div class="empty">No Tensor sales observed in this window. This is a live-only feed, not historical backfill.</div>';
+}
+async function loadTensorSales(){
+ const status=$('tensorSalesStatus');
+ try{
+  const response=await fetch('/api/market/tensor-sales?minutes='+selectedMinutes,{cache:'no-store'});
+  const data=await response.json();
+  if(!response.ok||!data.success)throw new Error(data.error||'Tensor sales request failed');
+  latestTensorSales=Array.isArray(data.sales)?data.sales:[]; tensorSalesStatus=data.status||null;
+  $('tensorSalesWindow').textContent='Last '+(selectedMinutes===1440?'24h':selectedMinutes+'m');
+  const state=data.status||{};
+  status.textContent='Tensor only · '+latestTensorSales.length+' observed sales · WebSocket '+(state.connected?'connected':'reconnecting / unavailable')+' · last event '+(state.lastEventAt?new Date(state.lastEventAt).toLocaleTimeString():'none yet');
+  renderTensorSales();
+ }catch(error){status.textContent='Tensor feed error: '+error.message;$('tensorSalesFeed').innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
 }
 async function loadMarket(options={}){
  const silent=Boolean(options.silent);
@@ -452,7 +468,7 @@ async function loadMarket(options={}){
  // Show the loading placeholders only on the first load or an explicit refresh/filter change.
  if(!silent||!marketLoaded){
   $('collections').innerHTML='<div class="empty">Fetching real collections and recent sales…</div>';
-  $('salesFeed').innerHTML='<div class="empty">Loading…</div>';
+  $('salesFeed').innerHTML='<div class="empty">Loading Magic Eden sales…</div>'; $('tensorSalesFeed').innerHTML='<div class="empty">Loading Tensor sales…</div>';
  }
  try{
   const r=await fetch('/api/market/collections?minutes='+selectedMinutes);const data=await r.json();
@@ -462,8 +478,8 @@ async function loadMarket(options={}){
   $('activeCount').textContent=active.length.toLocaleString();$('salesCount').textContent=latestSales.length.toLocaleString();
   $('volumeSol').textContent=money(active.reduce((sum,c)=>sum+Number(c.volumeSol||0),0));
   $('saleWindow').textContent='Last '+(selectedMinutes===1440?'24h':selectedMinutes+'m');
-  renderCollections();renderSales();marketLoaded=true;
-  const diag=data.salesDiagnostics||{};const diagText='Marketplace sample window '+selectedMinutes+'m: '+Number(diag.decodedSales||0)+' sale events ('+Number(diag.tensorSalesRows||0)+' Tensor live trades); '+Number(diag.groupsResolvedToCollections||0)+' groups resolved to collection identity; '+Number(diag.groupsResolvedToMagicEden||0)+' mapped to Magic Eden collection pages; '+Number(diag.groupsNotMatchedToCollections||0)+' unresolved groups.';const samples=(diag.unresolvedSamples||[]).slice(0,3).map(x=>'Unmatched NFT ticker '+(x.nftSymbol||'unknown')+' ('+Number(x.salesCount||0)+' sale(s))').join('; ');const errs=Object.entries(data.providerErrors||{}).filter(x=>x[1]).map(x=>x[0]+': '+x[1]);const note=[diagText,diag.note,samples,...(data.limitations||[]),...(errs.length?['Provider issue — '+errs.join(' | ')]:[])].filter(Boolean).join(' ');$('allNotice').textContent=note;$('allNotice').classList.toggle('hidden',!note);
+  renderCollections();renderSales();marketLoaded=true;loadTensorSales();
+  const diag=data.salesDiagnostics||{};const diagText='Magic Eden sample window '+selectedMinutes+'m: '+Number(diag.decodedSales||0)+' Magic Eden sale events; '+Number(diag.groupsResolvedToCollections||0)+' groups resolved to collection identity; '+Number(diag.groupsResolvedToMagicEden||0)+' mapped to Magic Eden collection pages; '+Number(diag.groupsNotMatchedToCollections||0)+' unresolved groups.';const samples=(diag.unresolvedSamples||[]).slice(0,3).map(x=>'Unmatched NFT ticker '+(x.nftSymbol||'unknown')+' ('+Number(x.salesCount||0)+' sale(s))').join('; ');const errs=Object.entries(data.providerErrors||{}).filter(x=>x[1]).map(x=>x[0]+': '+x[1]);const note=[diagText,diag.note,samples,...(data.limitations||[]),...(errs.length?['Provider issue — '+errs.join(' | ')]:[])].filter(Boolean).join(' ');$('allNotice').textContent=note;$('allNotice').classList.toggle('hidden',!note);
  }catch(e){
   // Keep the last good data visible if a quiet background refresh fails.
   if(!silent||!marketLoaded){
