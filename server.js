@@ -2146,7 +2146,7 @@ async function scanMagicEdenProgramSignatures(label, programId) {
   magicEdenProgramMonitor.pagesFetched++;
 
   if (!rows.length) {
-    state.scanComplete = true;
+    state.scanComplete = Boolean(state.pageNewest);
     saveMagicEdenProgramMonitorState();
     return;
   }
@@ -2190,7 +2190,7 @@ async function runMagicEdenProgramMonitor() {
 
     for (const label of Object.keys(MAGIC_EDEN_PROGRAMS)) {
       const state = magicEdenProgramMonitor.programs[label];
-      for (let count = 0; count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
+      for (let count = 0; state.scanComplete && count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
         const queued = state.queue[0];
         if (!queued) break;
         if (queued.nextAttemptAt && Date.now() < queued.nextAttemptAt) break;
