@@ -116,6 +116,14 @@ async function fetchVerifiedTransaction(signature) {
     assert.ok(exactSaleMatch, 'Magic Eden token activity must match the exact on-chain signature, mint, buyer, seller, slot and SOL price');
     assert.equal(Number(exactSaleMatch.price), 1.9, 'Expected the public Magic Eden recorded price for the fixture');
 
+    const recentSaleRows = activityRows.filter(row =>
+      ['buynow', 'acceptbid', 'buy', 'sale', 'auctionbuy', 'sold', 'purchase', 'purchasesale']
+        .includes(String(row.type || '').toLowerCase().replace(/[^a-z]/g, ''))
+    ).map(row => ({
+      signature: row.signature, source: row.source, type: row.type,
+      slot: row.slot, mint: row.tokenMint, buyer: row.buyer, seller: row.seller,
+      price: row.price, priceInfo: row.priceInfo
+    }));
     console.log('Magic Eden token activity probe:', JSON.stringify({
       status: activityResponse.status,
       bodyType: Array.isArray(activityBody) ? 'array' : typeof activityBody,
@@ -123,7 +131,8 @@ async function fetchVerifiedTransaction(signature) {
       firstRowKeys: activityRows[0] ? Object.keys(activityRows[0]) : [],
       firstRow: activityRows[0] || null,
       matchingSignature: Boolean(matchingActivity),
-      matchingActivity
+      matchingActivity,
+      recentSaleRows
     }));
     assert.ok(
       result.saleInstructionNames.includes('solMplCoreFulfillBuy'),
