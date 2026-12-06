@@ -1216,9 +1216,12 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         magicEdenProgramActivityCache.set(cacheKey, { at: Date.now(), rows });
       }
       const delegatedM2Buy = result.program === 'M2' && result.instructionNames?.includes('buyV2');
+      const m2Participants = delegatedM2Buy && result.marketplaceParticipants?.buyer === transfer.to
+        ? result.marketplaceParticipants : null;
       const activity = findMatchingMagicEdenSaleActivity(rows, {
         signature: result.signature, mint: transfer.mint,
-        from: delegatedM2Buy ? null : transfer.from, to: transfer.to, slot: result.slot
+        from: delegatedM2Buy ? (m2Participants?.seller || null) : transfer.from,
+        to: m2Participants?.buyer || transfer.to, slot: result.slot
       });
       if (!activity) continue;
       if (activity.slot !== undefined && activity.slot !== null && result.slot !== null &&
