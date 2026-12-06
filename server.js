@@ -1279,7 +1279,14 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         console.warn('Magic Eden token metadata unavailable for verified sale:', cacheKey, metadataError.message);
       }
       const collectionSymbol = String(activity.collectionSymbol || activity.collection_symbol || token.collectionSymbol || '');
-      const collectionDetails = collectionSymbol ? await getMagicEdenCollectionDetails(collectionSymbol) : null;
+      let collectionDetails = null;
+      if (collectionSymbol) {
+        try {
+          collectionDetails = await getMagicEdenCollectionDetails(collectionSymbol);
+        } catch (collectionError) {
+          console.warn('Magic Eden collection metadata unavailable for verified sale:', collectionSymbol, collectionError.message);
+        }
+      }
       const collection = {
         symbol: collectionSymbol,
         name: collectionDetails?.name || collectionSymbol || 'Unknown Collection',
