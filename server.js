@@ -274,32 +274,71 @@ async function getRecentSolanaMints() {
 }
 
 const SOLANA_PUBLIC_RPC_URL = 'https://api.mainnet-beta.solana.com';
+const TATUM_SOLANA_MAINNET_RPC_URL = 'https://solana-mainnet.gateway.tatum.io';
+const TATUM_MAINNET_API_KEY = process.env.TATUM_MAINNET_API_KEY;
 let solanaRpcQueue = Promise.resolve();
 let solanaRpcLastStartedAt = 0;
+
+async function postSolanaRpc(url, method, params, extraHeaders = {}) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'accept': 'application/json',
+      ...extraHeaders
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'nft-mint-scan', method, params }),
+    signal: AbortSignal.timeout(20000)
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload.error) {
+    const error = new Error(payload.error?.message || 'Solana RPC returned HTTP ' + response.status);
+    error.status = response.status || 502;
+    throw error;
+  }
+  return payload.result;
+}
+
 async function solanaPublicRpcRequest(method, params) {
   const wait = Math.max(0, 900 - (Date.now() - solanaRpcLastStartedAt));
   if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+
+  let primaryError;
   for (let attempt = 0; attempt < 4; attempt++) {
     solanaRpcLastStartedAt = Date.now();
-    const response = await fetch(SOLANA_PUBLIC_RPC_URL, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 'free-nft-mint-scan', method, params }),
-      signal: AbortSignal.timeout(20000)
-    });
-    const payload = await response.json().catch(() => ({}));
-    const rateLimited = response.status === 429 || /too many requests|rate.?limit/i.test(payload.error?.message || '');
-    if (rateLimited && attempt < 3) {
+    try {
+      return await postSolanaRpc(SOLANA_PUBLIC_RPC_URL, method, params);
+    } catch (error) {
+      primaryError = error;
+      const rateLimited = error.status === 429 || /too many requests|rate.?limit/i.test(error.message || '');
+      if (!rateLimited || attempt === 3) break;
       const backoff = 1500 * (2 ** attempt);
-      console.warn('Solana public RPC rate limited; retrying after backoff', { method, backoffMs: backoff });
+      console.warn('Solana public RPC rate limited; retrying before Tatum fallback', { method, backoffMs: backoff });
       await new Promise(resolve => setTimeout(resolve, backoff));
-      continue;
     }
-    if (!response.ok || payload.error) {
-      const error = new Error(payload.error?.message || 'Solana public RPC returned HTTP ' + response.status);
-      error.status = response.status || 502;
-      throw error;
-    }
-    return payload.result;
+  }
+
+  if (!TATUM_MAINNET_API_KEY) {
+    console.error('Solana public RPC failed and TATUM_MAINNET_API_KEY is not configured; no RPC fallback available', {
+      method, status: primaryError?.status || 'network'
+    });
+    throw primaryError || new Error('Solana public RPC failed');
+  }
+
+  try {
+    console.warn('Solana public RPC failed; trying Tatum Mainnet RPC fallback', {
+      method, primaryStatus: primaryError?.status || 'network'
+    });
+    return await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
+      'x-api-key': TATUM_MAINNET_API_KEY
+    });
+  } catch (fallbackError) {
+    console.error('Tatum Mainnet RPC fallback failed', {
+      method, status: fallbackError.status || 'network', message: fallbackError.message
+    });
+    const combinedError = new Error('Solana public RPC and Tatum fallback both failed: ' + fallbackError.message);
+    combinedError.status = fallbackError.status || primaryError?.status || 502;
+    throw combinedError;
   }
 }
 function solanaPublicRpc(method, params) {
