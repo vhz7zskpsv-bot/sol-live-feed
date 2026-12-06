@@ -130,6 +130,13 @@ assert.equal(inspectProgramTransaction(tx({ action: 'sell' }), PROGRAMS.M2, 'sig
 assert.equal(inspectProgramTransaction(tx({ action: 'buyV2' }), PROGRAMS.M2, 'sig-buyv2-transfer').classification, 'purchase_transfer_candidate_unverified');
 assert.equal(inspectProgramTransaction(tx({ action: 'buyV2', ownerChanged: false }), PROGRAMS.M2, 'sig-buyv2-no-transfer').classification, 'known_non_sale_instruction');
 
+const m2BuyV2 = tx({ program: 'M2', action: 'buyV2' });
+m2BuyV2.transaction.message.instructions[0].accounts = ['buyer', 'auctionHouse', 'marketplaceSeller'];
+assert.deepEqual(
+  inspectProgramTransaction(m2BuyV2, PROGRAMS.M2, 'sig-buyv2-participants').marketplaceParticipants,
+  { buyer: 'buyer', seller: 'marketplaceSeller', source: 'M2 buyV2 account layout' }
+);
+
 const m2CorePurchase = tx({ program: 'M2', action: 'buyV2' });
 m2CorePurchase.transaction.message.instructions.push({
   programId: PROGRAMS.M2,
