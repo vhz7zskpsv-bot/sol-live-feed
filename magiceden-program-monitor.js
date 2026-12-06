@@ -92,6 +92,36 @@ function decodeInstruction(ix, programId, programLabel) {
   return { program: label, name, sale, knownNonSale, discriminator: data.length >= 8 ? data.subarray(0, 8).toString('hex') : null };
 }
 
+
+const MPL_CORE_PROGRAM_ID = 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d';
+const MPL_CORE_TRANSFER_V1_DISCRIMINATOR = 14;
+
+function findMplCoreTransfers(instructions, keys) {
+  const transfers = [];
+  for (const ix of instructions) {
+    if (resolveProgramId(ix, keys) !== MPL_CORE_PROGRAM_ID) continue;
+    const parsed = ix?.parsed;
+    const parsedType = String(parsed?.type || parsed?.info?.instruction || '');
+    const data = typeof ix?.data === 'string' ? decodeBase58(ix.data) : Buffer.alloc(0);
+    const isTransferV1 = parsedType.toLowerCase() === 'transferv1' ||
+      parsedType.toLowerCase() === 'transfer_v1' ||
+      data.length > 0 && data[0] === MPL_CORE_TRANSFER_V1_DISCRIMINATOR;
+    if (!isTransferV1) continue;
+    const accounts = Array.isArray(ix.accounts) ? ix.accounts.map(account => {
+      if (typeof account === 'number') return keys[account] || '';
+      return keyString(account);
+    }) : [];
+    const info = parsed?.info || {};
+    const asset = String(info.asset || info.assetAddress || accounts[0] || '');
+    const newOwner = String(info.newOwner || info.new_owner || accounts[4] || '');
+    if (asset && newOwner) transfers.push({
+      mint: asset, from: String(info.authority || info.owner || accounts[3] || ''),
+      to: newOwner, standard: 'metaplex-core'
+    });
+  }
+  return transfers;
+}
+
 function aggregateNftOwners(balances) {
   const owners = new Map();
   for (const balance of balances) {
@@ -149,7 +179,10 @@ function inspectProgramTransaction(transaction, programId, signature) {
 
   const pre = Array.isArray(meta.preTokenBalances) ? meta.preTokenBalances : [];
   const post = Array.isArray(meta.postTokenBalances) ? meta.postTokenBalances : [];
-  const nftTransfers = findNftOwnershipChanges(pre, post);
+  const nftTransfers = [
+    ...findNftOwnershipChanges(pre, post),
+    ...findMplCoreTransfers(instructions, keys)
+  ];
 
   const fungibleChanges = new Set();
   const fungibleBefore = new Map();
@@ -196,5 +229,5 @@ function inspectProgramTransaction(transaction, programId, signature) {
 
 module.exports = {
   PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS,
-  anchorDiscriminator, inspectProgramTransaction
+  MPL_CORE_PROGRAM_ID, anchorDiscriminator, inspectProgramTransaction
 };
