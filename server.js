@@ -1200,7 +1200,7 @@ function recordMagicEdenActivitySale(item, collection) {
 const magicEdenProgramActivityCache = new Map();
 
 async function promoteVerifiedMagicEdenProgramSale(result) {
-  if (result?.classification !== 'sale_candidate_unverified') return null;
+  if (!['sale_candidate_unverified', 'purchase_transfer_candidate_unverified'].includes(result?.classification)) return null;
   const transfers = Array.isArray(result.nftTransfers) ? result.nftTransfers : [];
   for (const transfer of transfers) {
     if (!transfer?.mint || !transfer?.from || !transfer?.to) continue;
@@ -1215,8 +1215,10 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
         rows = Array.isArray(payload) ? payload : findListingRows(payload);
         magicEdenProgramActivityCache.set(cacheKey, { at: Date.now(), rows });
       }
+      const delegatedM2Buy = result.program === 'M2' && result.instructionNames?.includes('buyV2');
       const activity = findMatchingMagicEdenSaleActivity(rows, {
-        signature: result.signature, mint: transfer.mint, from: transfer.from, to: transfer.to, slot: result.slot
+        signature: result.signature, mint: transfer.mint,
+        from: delegatedM2Buy ? null : transfer.from, to: transfer.to, slot: result.slot
       });
       if (!activity) continue;
       if (activity.slot !== undefined && activity.slot !== null && result.slot !== null &&
@@ -1250,7 +1252,7 @@ async function promoteVerifiedMagicEdenProgramSale(result) {
       saveMagicEdenScannerState();
       const promoted = {
         signature: result.signature, mint: transfer.mint,
-        seller: transfer.from, buyer: transfer.to,
+        seller: activity.seller || transfer.from, buyer: transfer.to,
         collectionSymbol, price: Number(activity.price),
         currency: 'SOL', slot: result.slot
       };
@@ -2053,7 +2055,7 @@ async function runMagicEdenProgramMonitor() {
           if (!result.blockTime) result.blockTime = queued.blockTime;
           result.program = label;
           result.checkedAt = new Date().toISOString();
-          if (result.classification === 'sale_candidate_unverified') {
+          if (['sale_candidate_unverified', 'purchase_transfer_candidate_unverified'].includes(result.classification)) {
             await promoteVerifiedMagicEdenProgramSale(result);
           }
           magicEdenProgramMonitor.recent.unshift(result);
