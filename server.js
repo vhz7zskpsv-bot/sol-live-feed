@@ -3,7 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
-const { fetchRecentActivityPages } = require('./magiceden-activity-pages');
+const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
 
@@ -1191,22 +1191,29 @@ function recordMagicEdenActivitySale(item, collection) {
 }
 
 const magicEdenCollectionScanAt = new Map();
-async function scanMagicEdenCollection(collection) {
+// Hot collections and full-directory backfill must not share cooldowns:
+// a backfill scan must never suppress the hot scan's fresh offset-0 request.
+const magicEdenHotCollectionScanAt = new Map();
+async function scanMagicEdenCollection(collection, options = {}) {
   const symbol = String(collection.symbol || '').trim();
   if (!symbol) return false;
   const scanKey = symbol.toLowerCase();
-  const lastScanAt = magicEdenCollectionScanAt.get(scanKey) || 0;
-  // The hot and directory scanners overlap. Avoid fetching the same collection
-  // twice in a short window while keeping failed scans eligible for retry.
+  const hotScan = options.mode === 'hot';
+  const scanTimes = hotScan ? magicEdenHotCollectionScanAt : magicEdenCollectionScanAt;
+  const lastScanAt = scanTimes.get(scanKey) || 0;
+  // Independent cooldowns prevent either scanner from suppressing the other.
+  // Hot scans always refresh newest activity (offset 0); directory scans keep
+  // their own persisted cursor for bounded 24-hour historical backfill.
   if (Date.now() - lastScanAt < 45000) return true;
 
   let succeeded = false;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    // Fetch one bounded page per collection visit, then persist the next offset.
-    // This keeps the newest page in rotation while steadily walking older pages
-    // across subsequent visits instead of restarting at offset 0 every time.
-    const currentOffset = magicEdenScanner.activityOffsets.get(scanKey) || 0;
+    const scanPlan = getMagicEdenActivityScanPlan(
+      hotScan ? 'hot' : 'backfill',
+      magicEdenScanner.activityOffsets.get(scanKey) || 0
+    );
+    const currentOffset = scanPlan.offset;
     const pageResult = await fetchRecentActivityPages(
       async (offset, limit) => findListingRows(await magicEdenGet(
         '/collections/' + encodeURIComponent(symbol) + '/activities',
@@ -1227,13 +1234,15 @@ async function scanMagicEdenCollection(collection) {
       }
     );
     magicEdenScanner.activityPagesFetched += pageResult.pages;
-    magicEdenScanner.activityOffsets.set(scanKey, pageResult.nextOffset || 0);
-    if (pageResult.truncated) {
-      magicEdenScanner.activityPagesTruncated++;
-      console.log('Magic Eden activity page cursor advanced:', symbol, currentOffset, '->', pageResult.nextOffset);
+    if (scanPlan.persistOffset) {
+      magicEdenScanner.activityOffsets.set(scanKey, pageResult.nextOffset || 0);
+      if (pageResult.truncated) {
+        magicEdenScanner.activityPagesTruncated++;
+        console.log('Magic Eden backfill cursor advanced:', symbol, currentOffset, '->', pageResult.nextOffset);
+      }
     }
     succeeded = true;
-    magicEdenCollectionScanAt.set(scanKey, Date.now());
+    scanTimes.set(scanKey, Date.now());
   } catch (error) {
     magicEdenScanner.errors.push(symbol + ': ' + error.message);
     if (magicEdenScanner.errors.length > 40) magicEdenScanner.errors.shift();
@@ -1331,7 +1340,7 @@ async function runMagicEdenHotSalesScanner() {
         await refreshMagicEdenHotCollections();
         const hot = magicEdenScanner.hotCollections.slice();
         for (const collection of hot) {
-          await scanMagicEdenCollection(collection);
+          await scanMagicEdenCollection(collection, { mode: 'hot' });
         }
         // A complete hot pass is kept independent from the slower full-directory pass.
         await new Promise(resolve => setTimeout(resolve, 15000));
