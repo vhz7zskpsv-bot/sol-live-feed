@@ -29,6 +29,8 @@ jobs:
           node --check tensor-heating-dumping-radar.js
           node -e "const fs=require('fs');const h=fs.readFileSync('public/index.html','utf8');const s=[...h.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)].pop()?.[1];if(!s)throw Error('Dashboard script not found');fs.writeFileSync('/tmp/dashboard.js',s)"
           node --check /tmp/dashboard.js
+      - name: Verify Tensor NFT metadata normalization fixtures
+        run: node scripts/tensor-metadata-test.js
       - name: Verify live Tensor trade decoders using public RPC fixtures
         run: node scripts/tensor-backfill-test.js
         env:
