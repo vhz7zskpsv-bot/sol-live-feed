@@ -2100,6 +2100,11 @@ async function runMagicEdenProgramMonitor() {
             queued.signature,
             { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }
           ]);
+          if (!transaction) {
+            const unavailable = new Error('Solana RPC has not indexed this transaction yet');
+            unavailable.status = 503;
+            throw unavailable;
+          }
           const result = inspectProgramTransaction(transaction, queued.programId, queued.signature);
           if (!result.slot) result.slot = queued.slot;
           if (!result.blockTime) result.blockTime = queued.blockTime;
