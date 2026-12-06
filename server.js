@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages } = require('./magiceden-activity-pages');
+const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction } = require('./magiceden-program-monitor');
 
 const app = express();
 const server = http.createServer(app);
@@ -1986,8 +1987,132 @@ async function loadData(path,label){
 </script></main></body></html>`);
 });
 
+
+const magicEdenProgramMonitor = {
+  enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
+  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
+  queues: { M2: [], MMM: [] }, seen: new Set(), recent: []
+};
+const PROGRAM_SCAN_INTERVAL_MS = 120000;
+const PROGRAM_SIGNATURE_LIMIT = 5;
+const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 2;
+
+function waitForProgramScan(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function tatumProgramRpc(method, params) {
+  if (!TATUM_MAINNET_API_KEY) throw new Error('TATUM_MAINNET_API_KEY is not configured');
+  return postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
+    'x-api-key': TATUM_MAINNET_API_KEY
+  });
+}
+
+async function runMagicEdenProgramMonitor() {
+  if (magicEdenProgramMonitor.running || !magicEdenProgramMonitor.enabled) return;
+  magicEdenProgramMonitor.running = true;
+  try {
+    for (const [label, programId] of Object.entries(MAGIC_EDEN_PROGRAMS)) {
+      try {
+        const signatures = await tatumProgramRpc('getSignaturesForAddress', [
+          programId, { limit: PROGRAM_SIGNATURE_LIMIT, commitment: 'confirmed' }
+        ]);
+        for (const item of Array.isArray(signatures) ? signatures : []) {
+          const signature = String(item?.signature || '');
+          const seenKey = label + '|' + signature;
+          if (!signature || magicEdenProgramMonitor.seen.has(seenKey)) continue;
+          magicEdenProgramMonitor.seen.add(seenKey);
+          magicEdenProgramMonitor.queues[label].push({
+            signature, programId, slot: item.slot ?? null, blockTime: item.blockTime ?? null
+          });
+          magicEdenProgramMonitor.scannedSignatures++;
+        }
+        while (magicEdenProgramMonitor.queues[label].length > 100) {
+          magicEdenProgramMonitor.queues[label].shift();
+          magicEdenProgramMonitor.droppedQueueItems++;
+        }
+      } catch (error) {
+        magicEdenProgramMonitor.lastError = label + ' signatures: ' + error.message;
+        console.warn('Tatum Magic Eden program signature scan failed:', label, error.status || 'network', error.message);
+      }
+      await waitForProgramScan(450);
+    }
+
+    for (const label of ['M2', 'MMM']) {
+      for (let count = 0; count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
+        const queued = magicEdenProgramMonitor.queues[label].shift();
+        if (!queued) break;
+        try {
+          const transaction = await tatumProgramRpc('getTransaction', [
+            queued.signature,
+            { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }
+          ]);
+          const result = inspectProgramTransaction(transaction, queued.programId, queued.signature);
+          if (!result.slot) result.slot = queued.slot;
+          if (!result.blockTime) result.blockTime = queued.blockTime;
+          result.program = label;
+          result.checkedAt = new Date().toISOString();
+          magicEdenProgramMonitor.recent.unshift(result);
+          magicEdenProgramMonitor.fetchedTransactions++;
+        } catch (error) {
+          magicEdenProgramMonitor.failedTransactions++;
+          magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
+          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message);
+        }
+        if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
+        await waitForProgramScan(450);
+      }
+    }
+
+    while (magicEdenProgramMonitor.seen.size > 5000) {
+      const oldest = magicEdenProgramMonitor.seen.values().next().value;
+      magicEdenProgramMonitor.seen.delete(oldest);
+    }
+    magicEdenProgramMonitor.lastScanAt = new Date().toISOString();
+  } finally {
+    magicEdenProgramMonitor.running = false;
+    setTimeout(runMagicEdenProgramMonitor, PROGRAM_SCAN_INTERVAL_MS).unref?.();
+  }
+}
+
+app.get('/api/market/magiceden-program-monitor', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    success: true,
+    enabled: magicEdenProgramMonitor.enabled,
+    provider: 'Tatum Solana Mainnet RPC',
+    mode: 'diagnostic-only; never writes into the sales feed',
+    programs: MAGIC_EDEN_PROGRAMS,
+    intervalMs: PROGRAM_SCAN_INTERVAL_MS,
+    signatureLimitPerProgram: PROGRAM_SIGNATURE_LIMIT,
+    transactionLimitPerProgramPerCycle: PROGRAM_TXS_PER_PROGRAM_PER_CYCLE,
+    stats: {
+      running: magicEdenProgramMonitor.running,
+      lastScanAt: magicEdenProgramMonitor.lastScanAt,
+      lastError: magicEdenProgramMonitor.lastError,
+      scannedSignatures: magicEdenProgramMonitor.scannedSignatures,
+      fetchedTransactions: magicEdenProgramMonitor.fetchedTransactions,
+      failedTransactions: magicEdenProgramMonitor.failedTransactions,
+      queued: Object.fromEntries(Object.entries(magicEdenProgramMonitor.queues).map(([key, value]) => [key, value.length])),
+      droppedQueueItems: magicEdenProgramMonitor.droppedQueueItems
+    },
+    recent: magicEdenProgramMonitor.recent,
+    counts: magicEdenProgramMonitor.recent.reduce((out, item) => {
+      out[item.classification] = (out[item.classification] || 0) + 1;
+      return out;
+    }, {}),
+    note: 'sale_candidate_unverified means a successful M2/MMM invocation, an NFT owner change and payment-like balance movement were observed. It is not promoted to a sale until the instruction/event and buyer/seller payment are independently decoded.'
+  });
+});
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
+  if (magicEdenProgramMonitor.enabled) {
+    console.log('Tatum M2/MMM diagnostic monitor enabled (read-only; no sales feed injection).');
+    setTimeout(runMagicEdenProgramMonitor, 8000).unref?.();
+  } else {
+    console.log('Tatum M2/MMM diagnostic monitor disabled: TATUM_MAINNET_API_KEY missing.');
+  }
   console.log('Sales feed: Magic Eden public collection activity scanner (up to 1,000 rows per collection request).');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
 });
