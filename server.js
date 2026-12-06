@@ -1202,7 +1202,11 @@ async function scanMagicEdenCollection(collection) {
       {
         cutoff,
         limit: 1000,
-        maxPages: 50,
+        // Keep each collection scan bounded: the shared ME lane is paced at 550ms
+        // and serves both the hot scanner and the full directory scanner.
+        // Three 1,000-row pages cover up to 3,000 newest activities per pass;
+        // diagnostics flag collections that need deeper historical coverage.
+        maxPages: 3,
         onPage: rows => {
           magicEdenScanner.rawActivityRows += rows.length;
           for (const item of rows) {
