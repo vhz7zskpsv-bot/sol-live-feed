@@ -15,7 +15,7 @@ function createProgramCursorState() {
 function bootstrapProgramCursor(state, latestRows) {
   state.cursor = Array.isArray(latestRows) && latestRows[0]?.signature
     ? String(latestRows[0].signature) : null;
-  state.bootstrapped = true;
+  state.bootstrapped = Boolean(state.cursor);
   state.pageBefore = null;
   state.pageNewest = null;
   state.scanComplete = false;
@@ -40,7 +40,7 @@ function appendProgramSignaturePage(state, rows, programId, now = new Date().toI
   const additions = [];
   for (const item of validRows.slice().reverse()) {
     const signature = String(item.signature);
-    if (queued.has(signature)) continue;
+    if (signature === state.cursor || queued.has(signature)) continue;
     queued.add(signature);
     additions.push({
       signature, programId, slot: item.slot ?? null, blockTime: item.blockTime ?? null,
