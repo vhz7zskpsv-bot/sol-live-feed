@@ -180,9 +180,11 @@ function findMatchingMagicEdenSaleActivity(rows, expected) {
     const seller = String(row.seller || row.from || row.owner || '');
     const price = Number(row.priceSol ?? row.price_sol ?? row.price ?? row.amount ?? NaN);
     const solInfo = row.priceInfo?.solPrice || row.price_info?.solPrice || null;
+    const solMint = String(solInfo?.address || solInfo?.mint || '');
     return signature === expected.signature && mint === expected.mint &&
       saleTypes.has(type) && buyer === expected.to && seller === expected.from &&
-      Number.isFinite(price) && price > 0 && Boolean(solInfo) &&
+      Number.isFinite(price) && price > 0 &&
+      solMint === 'So11111111111111111111111111111111111111112' &&
       (expected.slot === undefined || expected.slot === null || row.slot === undefined || row.slot === null || Number(row.slot) === Number(expected.slot));
   }) || null;
 }
