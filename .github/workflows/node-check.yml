@@ -13,6 +13,7 @@ jobs:
         with:
           node-version: 20
       - run: node --check server.js
+      - run: node scripts/magiceden-activity-test.js
       - run: node --check rare-floor-scanner.js
       - run: node --test rare-floor-scanner.test.js
       - name: Check dashboard inline JavaScript
