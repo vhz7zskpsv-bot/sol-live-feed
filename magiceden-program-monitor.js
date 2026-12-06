@@ -21,7 +21,7 @@ const SALE_INSTRUCTIONS = Object.freeze({
 
 const NON_SALE_INSTRUCTIONS = Object.freeze({
   M2: ['sell', 'cancelSell', 'buy', 'buyV2', 'cancelBuy', 'deposit', 'withdraw',
-    'mip1Sell', 'mip1CancelSell', 'ocpSell', 'ocpCancelSell'],
+    'mip1Sell', 'mip1CancelSell', 'ocpSell', 'ocpCancelSell', 'coreSell'],
   MMM: ['createPool', 'updatePool', 'updateAllowlists', 'solClosePool',
     'solDepositBuy', 'solWithdrawBuy', 'withdrawSell', 'depositSell',
     'ocpDepositSell', 'ocpWithdrawSell', 'mip1DepositSell', 'mip1WithdrawSell',
