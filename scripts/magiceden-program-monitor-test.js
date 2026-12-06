@@ -41,8 +41,20 @@ function tx({ program = 'M2', action, ownerChanged = true, payment = true, faile
   };
 }
 
-assert.equal(inspectProgramTransaction(tx(), PROGRAMS.M2, 'sig1').classification, 'sale_candidate_unverified');
-assert.equal(inspectProgramTransaction(tx({ program: 'MMM' }), PROGRAMS.MMM, 'sig2').classification, 'sale_candidate_unverified');
+// Exercise every supported fulfillment/execution variant, not just the first
+// entry in each list. Public explorer examples confirm MMM's
+// solMplCoreFulfillBuy instruction is used by successful real transactions.
+for (const [program, names] of Object.entries(SALE_INSTRUCTIONS)) {
+  for (const name of names) {
+    const result = inspectProgramTransaction(tx({ program, action: name }), PROGRAMS[program], 'sig-' + program + '-' + name);
+    assert.equal(result.classification, 'sale_candidate_unverified', program + ':' + name);
+    assert.deepEqual(result.saleInstructionNames, [name]);
+  }
+}
+
+// CoreSell is not in the published M2 IDL snapshot used for this decoder;
+// do not silently classify a listing/unknown action as a sale.
+assert.equal(SALE_INSTRUCTIONS.M2.includes('coreSell'), false);
 
 const coreSale = tx({ program: 'MMM' });
 coreSale.transaction.message.accountKeys.push('CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d');
