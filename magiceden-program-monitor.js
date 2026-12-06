@@ -15,8 +15,7 @@ const SALE_INSTRUCTIONS = Object.freeze({
     'solOcpFulfillBuy', 'solOcpFulfillSell',
     'solMip1FulfillSell', 'solMip1FulfillBuy',
     'solExtFulfillSell', 'solExtFulfillBuy',
-    'solMplCoreFulfillSell', 'solMplCoreFulfillBuy',
-    'cnftFulfillBuy'
+    'solMplCoreFulfillSell', 'solMplCoreFulfillBuy'
   ]
 });
 
