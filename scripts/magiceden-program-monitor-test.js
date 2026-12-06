@@ -159,6 +159,7 @@ assert.equal(isRetryableRpcError({ status: 429 }), true);
 assert.equal(isRetryableRpcError({ status: 503 }), true);
 assert.equal(isRetryableRpcError({ status: 400 }), false);
 assert.equal(isRetryableRpcError(new Error('request timeout')), true);
+assert.equal(isRetryableRpcError(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })), true);
 
 console.log('Magic Eden M2/MMM instruction decoder tests passed.');
 
