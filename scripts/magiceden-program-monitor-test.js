@@ -87,7 +87,10 @@ for (const [program, names] of Object.entries(SALE_INSTRUCTIONS)) {
 
 for (const [program, names] of Object.entries(NON_SALE_INSTRUCTIONS)) {
   for (const name of names) {
-    const result = inspectProgramTransaction(tx({ program, action: name }), PROGRAMS[program], 'sig-nonsale-' + program + '-' + name);
+    const result = inspectProgramTransaction(tx({
+      program, action: name,
+      ownerChanged: !(program === 'M2' && name === 'buyV2')
+    }), PROGRAMS[program], 'sig-nonsale-' + program + '-' + name);
     assert.equal(result.classification, 'known_non_sale_instruction', program + ':' + name);
   }
 }
