@@ -167,6 +167,11 @@ function findNftOwnershipChanges(pre, post) {
   return transfers;
 }
 
+function isRetryableRpcError(error) {
+  const status = Number(error?.status) || 0;
+  return status === 429 || status >= 500 || /timeout|timed out|abort|network|fetch failed|socket|econnreset|etimedout|eai_again|enotfound|temporarily unavailable/i.test(String(error?.message || ''));
+}
+
 function findMatchingMagicEdenSaleActivity(rows, expected) {
   if (!Array.isArray(rows) || !expected?.signature || !expected?.mint ||
       !expected?.to) return null;
@@ -295,5 +300,5 @@ function inspectProgramTransaction(transaction, programId, signature) {
 
 module.exports = {
   PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS,
-  MPL_CORE_PROGRAM_ID, anchorDiscriminator, findMatchingMagicEdenSaleActivity, inspectProgramTransaction
+  MPL_CORE_PROGRAM_ID, anchorDiscriminator, findMatchingMagicEdenSaleActivity, isRetryableRpcError, inspectProgramTransaction
 };

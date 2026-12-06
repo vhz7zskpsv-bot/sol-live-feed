@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {
-  PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS, anchorDiscriminator, findMatchingMagicEdenSaleActivity, inspectProgramTransaction
+  PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS, anchorDiscriminator, findMatchingMagicEdenSaleActivity, isRetryableRpcError, inspectProgramTransaction
 } = require('../magiceden-program-monitor');
 
 // Keep the decoder's instruction inventory pinned to the public ME Foundation
@@ -154,6 +154,12 @@ assert.equal(inspectProgramTransaction(unrelated, PROGRAMS.M2, 'sig9').classific
 const noPayment = tx({ payment: false });
 noPayment.meta.postTokenBalances = noPayment.meta.postTokenBalances.filter(item => item.mint !== 'usdcMint');
 assert.equal(inspectProgramTransaction(noPayment, PROGRAMS.M2, 'sig10').paymentEvidence, false);
+
+assert.equal(isRetryableRpcError({ status: 429 }), true);
+assert.equal(isRetryableRpcError({ status: 503 }), true);
+assert.equal(isRetryableRpcError({ status: 400 }), false);
+assert.equal(isRetryableRpcError(new Error('request timeout')), true);
+assert.equal(isRetryableRpcError(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })), true);
 
 console.log('Magic Eden M2/MMM instruction decoder tests passed.');
 
