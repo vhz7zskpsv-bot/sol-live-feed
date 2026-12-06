@@ -5,6 +5,7 @@ const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages } = require('./magiceden-activity-pages');
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction } = require('./magiceden-program-monitor');
+const { createQuickNodeClient } = require('./quicknode-client');
 
 const app = express();
 const server = http.createServer(app);
@@ -16,6 +17,7 @@ const BITQUERY_CLIENT_SECRET = process.env.BITQUERY_CLIENT_SECRET;
 const BITQUERY_TOKEN_URL = 'https://oauth2.bitquery.io/oauth2/token';
 const BITQUERY_GRAPHQL_URL = 'https://streaming.bitquery.io/graphql';
 const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
+const quicknodeClient = createQuickNodeClient({ url: QUICKNODE_RPC_URL, minIntervalMs: 550 });
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 let magicEdenQueue = Promise.resolve();
 let magicEdenLastRequestAt = 0;
@@ -127,24 +129,8 @@ const activitiesCache = new Map();
 const launchCache = { at: 0, data: null };
 let launchScanError = null;
 
-async function quicknodeRpc(method, params) {
-  if (!QUICKNODE_RPC_URL) {
-    const error = new Error('QUICKNODE_RPC_URL is not configured on this NFT Aggregator service');
-    error.status = 503;
-    throw error;
-  }
-  const response = await fetch(QUICKNODE_RPC_URL, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 'nft-launch-scan', method, params }),
-    signal: AbortSignal.timeout(25000)
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok || payload.error) {
-    const error = new Error(payload.error?.message || `QuickNode returned HTTP ${response.status}`);
-    error.status = response.status || 502;
-    throw error;
-  }
-  return payload.result;
+function quicknodeRpc(method, params) {
+  return quicknodeClient.request(method, params);
 }
 
 async function getRecentSolanaMints() {
@@ -514,10 +500,10 @@ async function scanRecentSolanaMintsFree() {
   launchCache.at = Date.now(); launchCache.data = data; return data;
 }
 function getRecentSolanaMintsFree() {
-  if (launchCache.data) return { ...launchCache.data, scanInProgress: Boolean(launchScanPending) };
+  if (launchCache.data) return { ...launchCache.data, scanInProgress: Boolean(launchScanPending), quicknodeDiagnostics: quicknodeClient.getStats() };
   return {
     configured: Boolean(QUICKNODE_RPC_URL), scannedAt: null, assets: [], collections: [],
-    scanInProgress: Boolean(launchScanPending),
+    scanInProgress: Boolean(launchScanPending), quicknodeDiagnostics: quicknodeClient.getStats(),
     note: QUICKNODE_RPC_URL
       ? 'No mint scan has been run yet. Tap Scan Now to discover recent on-chain NFT mints.'
       : 'QuickNode DAS is required to hydrate detected NFT mint IDs.'
