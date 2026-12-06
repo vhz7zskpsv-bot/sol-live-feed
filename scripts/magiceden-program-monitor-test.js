@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {
-  PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS, anchorDiscriminator, inspectProgramTransaction
+  PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS, anchorDiscriminator, findMatchingMagicEdenSaleActivity, inspectProgramTransaction
 } = require('../magiceden-program-monitor');
 
 // Keep the decoder's instruction inventory pinned to the public ME Foundation
@@ -139,3 +139,23 @@ noPayment.meta.postTokenBalances = noPayment.meta.postTokenBalances.filter(item 
 assert.equal(inspectProgramTransaction(noPayment, PROGRAMS.M2, 'sig10').paymentEvidence, false);
 
 console.log('Magic Eden M2/MMM instruction decoder tests passed.');
+
+// Exact signature + mint + seller + buyer + positive SOL-price match is required
+// before an on-chain candidate may be promoted to the sales feed.
+const expectedSale = {
+  signature: 'fixture-signature', mint: 'fixture-mint',
+  from: 'fixture-seller', to: 'fixture-buyer'
+};
+const matchedSale = {
+  signature: 'fixture-signature', type: 'buyNow', source: 'mmm',
+  tokenMint: 'fixture-mint', buyer: 'fixture-buyer', seller: 'fixture-seller',
+  price: 1.9, priceInfo: { solPrice: { address: 'So11111111111111111111111111111111111111112', decimals: 9 } }
+};
+assert.equal(findMatchingMagicEdenSaleActivity([matchedSale], expectedSale), matchedSale);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, signature: 'other-signature' }], expectedSale), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, tokenMint: 'other-mint' }], expectedSale), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, seller: 'wrong-seller' }], expectedSale), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, buyer: 'wrong-buyer' }], expectedSale), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, type: 'bid' }], expectedSale), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, priceInfo: null }], expectedSale), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, price: 0 }], expectedSale), null);
