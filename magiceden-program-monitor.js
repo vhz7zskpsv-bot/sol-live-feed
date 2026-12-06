@@ -201,12 +201,6 @@ function findM2SaleParticipants(instructions, keys, nftTransfers) {
     }) : [];
     if (accounts.length < 3) continue;
     const decoded = decodeInstruction(ix, PROGRAMS.M2, 'M2');
-    if (decoded.name === 'buyV2' && transferBuyers.has(accounts[0]) && accounts[2] && accounts[2] !== accounts[0]) {
-      // Real M2 buyV2 transactions place the buyer/payer at account 0 and
-      // marketplace seller at account 2. The NFT transfer's from-owner can
-      // be an escrow/authority wallet, so it is not a reliable seller field.
-      return { buyer: accounts[0], seller: accounts[2], source: 'M2 buyV2 account layout' };
-    }
     if (decoded.name === 'executeSaleV2' && transferBuyers.has(accounts[0]) && accounts[1]) {
       return { buyer: accounts[0], seller: accounts[1], source: 'M2 executeSaleV2 account layout' };
     }
