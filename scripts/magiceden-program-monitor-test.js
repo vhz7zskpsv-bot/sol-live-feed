@@ -1,29 +1,61 @@
 const assert = require('node:assert/strict');
-const { PROGRAMS, inspectProgramTransaction } = require('../magiceden-program-monitor');
+const {
+  PROGRAMS, SALE_INSTRUCTIONS, anchorDiscriminator, inspectProgramTransaction
+} = require('../magiceden-program-monitor');
 
-function tx({ program = PROGRAMS.M2, ownerChanged = true, payment = true, failed = false } = {}) {
-  const keys = ['buyer', 'seller', program, 'system'];
+function encodeBase58(buffer) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let number = BigInt('0x' + buffer.toString('hex'));
+  let encoded = '';
+  while (number > 0n) {
+    const remainder = Number(number % 58n);
+    number /= 58n;
+    encoded = alphabet[remainder] + encoded;
+  }
+  for (let i = 0; i < buffer.length && buffer[i] === 0; i++) encoded = '1' + encoded;
+  return encoded || '1';
+}
+
+function instruction(programId, name) {
+  return { programId, accounts: [], data: encodeBase58(anchorDiscriminator(name)) };
+}
+
+function tx({ program = 'M2', action, ownerChanged = true, payment = true, failed = false } = {}) {
+  const programId = PROGRAMS[program];
+  const name = action || SALE_INSTRUCTIONS[program][0];
   return {
     slot: 123,
     blockTime: 1700000000,
-    transaction: { message: { accountKeys: keys, instructions: [{ programIdIndex: 2, accounts: [] }] } },
+    transaction: { message: { accountKeys: ['buyer', 'seller', programId, 'system'], instructions: [instruction(programId, name)] } },
     meta: {
       err: failed ? { InstructionError: [0, 'Custom'] } : null,
       fee: 5000,
-      preBalances: payment ? [5000000000, 1000000000, 1, 1] : [5000000000, 1000000000, 1, 1],
+      preBalances: [5000000000, 1000000000, 1, 1],
       postBalances: payment ? [4900000000, 1100000000, 1, 1] : [4999995000, 1000000000, 1, 1],
-      preTokenBalances: [{ mint: 'nftMint', owner: 'seller', uiTokenAmount: { decimals: 0, amount: '1' } }],
+      preTokenBalances: [{ accountIndex: 5, mint: 'nftMint', owner: 'seller', uiTokenAmount: { decimals: 0, amount: '1' } }],
       postTokenBalances: [
-        { mint: 'nftMint', owner: ownerChanged ? 'buyer' : 'seller', uiTokenAmount: { decimals: 0, amount: '1' } },
-        ...(payment ? [{ mint: 'usdcMint', owner: 'buyer', uiTokenAmount: { decimals: 6, amount: '1000000' } }] : [])
+        { accountIndex: 6, mint: 'nftMint', owner: ownerChanged ? 'buyer' : 'seller', uiTokenAmount: { decimals: 0, amount: '1' } },
+        ...(payment ? [{ accountIndex: 7, mint: 'usdcMint', owner: 'buyer', uiTokenAmount: { decimals: 6, amount: '1000000' } }] : [])
       ]
     }
   };
 }
 
 assert.equal(inspectProgramTransaction(tx(), PROGRAMS.M2, 'sig1').classification, 'sale_candidate_unverified');
-assert.equal(inspectProgramTransaction(tx({ payment: false }), PROGRAMS.M2, 'sig2').classification, 'nft_transfer_without_payment_evidence');
-assert.equal(inspectProgramTransaction(tx({ ownerChanged: false }), PROGRAMS.M2, 'sig3').classification, 'program_activity_no_nft_owner_change');
-assert.equal(inspectProgramTransaction(tx({ failed: true }), PROGRAMS.M2, 'sig4').classification, 'failed_transaction');
-assert.equal(inspectProgramTransaction(tx({ program: PROGRAMS.MMM }), PROGRAMS.M2, 'sig5').classification, 'program_not_invoked');
-console.log('Magic Eden M2/MMM transaction diagnostics tests passed.');
+assert.equal(inspectProgramTransaction(tx({ program: 'MMM' }), PROGRAMS.MMM, 'sig2').classification, 'sale_candidate_unverified');
+assert.equal(inspectProgramTransaction(tx({ payment: false }), PROGRAMS.M2, 'sig3').classification, 'sale_instruction_and_nft_transfer_payment_unverified');
+assert.equal(inspectProgramTransaction(tx({ ownerChanged: false }), PROGRAMS.M2, 'sig4').classification, 'sale_instruction_without_observed_nft_transfer');
+assert.equal(inspectProgramTransaction(tx({ action: 'sell' }), PROGRAMS.M2, 'sig5').classification, 'known_non_sale_instruction');
+assert.equal(inspectProgramTransaction(tx({ action: 'cancelSell' }), PROGRAMS.M2, 'sig6').classification, 'known_non_sale_instruction');
+assert.equal(inspectProgramTransaction(tx({ program: 'MMM', action: 'solDepositBuy' }), PROGRAMS.MMM, 'sig7').classification, 'known_non_sale_instruction');
+assert.equal(inspectProgramTransaction(tx({ failed: true }), PROGRAMS.M2, 'sig8').classification, 'failed_transaction');
+
+const unrelated = tx();
+unrelated.transaction.message.instructions[0].programId = 'anotherProgram';
+assert.equal(inspectProgramTransaction(unrelated, PROGRAMS.M2, 'sig9').classification, 'program_not_invoked');
+
+const noPayment = tx({ payment: false });
+noPayment.meta.postTokenBalances = noPayment.meta.postTokenBalances.filter(item => item.mint !== 'usdcMint');
+assert.equal(inspectProgramTransaction(noPayment, PROGRAMS.M2, 'sig10').paymentEvidence, false);
+
+console.log('Magic Eden M2/MMM instruction decoder tests passed.');
