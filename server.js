@@ -2045,7 +2045,7 @@ async function loadData(path,label){
 
 const magicEdenProgramMonitor = {
   enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
-  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0, promotedSales: 0, enrichmentErrors: 0,
+  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0, requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0,
   queues: { M2: [], MMM: [] }, seen: new Set(), recent: []
 };
 const PROGRAM_SCAN_INTERVAL_MS = 120000;
@@ -2079,8 +2079,9 @@ async function runMagicEdenProgramMonitor() {
           });
           magicEdenProgramMonitor.scannedSignatures++;
         }
-        while (magicEdenProgramMonitor.queues[label].length > 100) {
-          magicEdenProgramMonitor.queues[label].shift();
+        while (magicEdenProgramMonitor.queues[label].length > 250) {
+          const dropped = magicEdenProgramMonitor.queues[label].shift();
+          if (dropped?.signature) magicEdenProgramMonitor.seen.delete(label + '|' + dropped.signature);
           magicEdenProgramMonitor.droppedQueueItems++;
         }
       } catch (error) {
@@ -2112,7 +2113,21 @@ async function runMagicEdenProgramMonitor() {
         } catch (error) {
           magicEdenProgramMonitor.failedTransactions++;
           magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
-          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message);
+          const attempts = Number(queued.attempts || 0);
+          if (isRetryableRpcError(error) && attempts < 5) {
+            queued.attempts = attempts + 1;
+            magicEdenProgramMonitor.queues[label].push(queued);
+            magicEdenProgramMonitor.requeuedTransactions++;
+            while (magicEdenProgramMonitor.queues[label].length > 250) {
+              const dropped = magicEdenProgramMonitor.queues[label].shift();
+              if (dropped?.signature) magicEdenProgramMonitor.seen.delete(label + '|' + dropped.signature);
+              magicEdenProgramMonitor.droppedQueueItems++;
+            }
+          } else {
+            magicEdenProgramMonitor.seen.delete(label + '|' + queued.signature);
+          }
+          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message,
+            isRetryableRpcError(error) && attempts < 5 ? '(queued for retry)' : '');
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
         await waitForProgramScan(450);
@@ -2148,6 +2163,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       scannedSignatures: magicEdenProgramMonitor.scannedSignatures,
       fetchedTransactions: magicEdenProgramMonitor.fetchedTransactions,
       failedTransactions: magicEdenProgramMonitor.failedTransactions,
+      requeuedTransactions: magicEdenProgramMonitor.requeuedTransactions,
       promotedSales: magicEdenProgramMonitor.promotedSales,
       enrichmentErrors: magicEdenProgramMonitor.enrichmentErrors,
       queued: Object.fromEntries(Object.entries(magicEdenProgramMonitor.queues).map(([key, value]) => [key, value.length])),
