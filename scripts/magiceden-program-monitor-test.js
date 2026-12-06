@@ -102,7 +102,7 @@ coreSale.meta.innerInstructions = [{
   index: 0,
   instructions: [{
     programId: 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d',
-    accounts: ['coreAsset', 'coreCollection', 'payer', 'seller', 'buyer'],
+    accounts: ['coreAsset', 'coreCollection', 'seller', 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d', 'buyer', 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d', 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d'],
     data: encodeBase58(Buffer.from([14]))
   }]
 }];
