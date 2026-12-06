@@ -185,7 +185,7 @@ function findMatchingMagicEdenSaleActivity(rows, expected) {
       saleTypes.has(type) && buyer === expected.to && seller === expected.from &&
       Number.isFinite(price) && price > 0 &&
       solMint === 'So11111111111111111111111111111111111111112' &&
-      (expected.slot === undefined || expected.slot === null || row.slot === undefined || row.slot === null || Number(row.slot) === Number(expected.slot));
+      (expected.slot === undefined || expected.slot === null || Number(row.slot) === Number(expected.slot));
   }) || null;
 }
 
