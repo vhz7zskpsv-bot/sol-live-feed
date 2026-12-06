@@ -169,7 +169,7 @@ function findNftOwnershipChanges(pre, post) {
 
 function findMatchingMagicEdenSaleActivity(rows, expected) {
   if (!Array.isArray(rows) || !expected?.signature || !expected?.mint ||
-      !expected?.from || !expected?.to) return null;
+      !expected?.to) return null;
   const saleTypes = new Set(['buynow', 'acceptbid', 'buy', 'sale', 'auctionbuy', 'sold', 'purchase', 'purchasesale']);
   return rows.find(row => {
     if (!row || typeof row !== 'object') return false;
@@ -182,7 +182,8 @@ function findMatchingMagicEdenSaleActivity(rows, expected) {
     const solInfo = row.priceInfo?.solPrice || row.price_info?.solPrice || null;
     const solMint = String(solInfo?.address || solInfo?.mint || '');
     return signature === expected.signature && mint === expected.mint &&
-      saleTypes.has(type) && buyer === expected.to && seller === expected.from &&
+      saleTypes.has(type) && buyer === expected.to && Boolean(seller) &&
+      (!expected.from || seller === expected.from) &&
       Number.isFinite(price) && price > 0 &&
       solMint === 'So11111111111111111111111111111111111111112' &&
       (expected.slot === undefined || expected.slot === null || Number(row.slot) === Number(expected.slot));
@@ -234,9 +235,14 @@ function inspectProgramTransaction(transaction, programId, signature) {
   const paymentEvidence = fungibleChanges.size > 0 || nativeLamportMovement;
   const saleInstructions = decodedInstructions.filter(item => item.sale);
   const nonSaleInstructions = decodedInstructions.filter(item => item.knownNonSale);
+  // M2 buyV2 normally creates a buyer trade state, not a sale by itself. When
+  // the same successful transaction also transfers an NFT and moves payment,
+  // keep it as a candidate and require an exact Magic Eden activity match.
+  const m2BuyWithTransfer = decodedInstructions.some(item => item.program === 'M2' && item.name === 'buyV2');
 
   let classification = 'program_activity_unclassified_instruction';
   if (saleInstructions.length && nftTransfers.length && paymentEvidence) classification = 'sale_candidate_unverified';
+  else if (m2BuyWithTransfer && nftTransfers.length && paymentEvidence) classification = 'purchase_transfer_candidate_unverified';
   else if (saleInstructions.length && nftTransfers.length) classification = 'sale_instruction_and_nft_transfer_payment_unverified';
   else if (saleInstructions.length) classification = 'sale_instruction_without_observed_nft_transfer';
   else if (nonSaleInstructions.length === decodedInstructions.length) classification = 'known_non_sale_instruction';
