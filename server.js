@@ -3,6 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
+const { fetchRecentActivityPages } = require('./magiceden-activity-pages');
 
 const app = express();
 const server = http.createServer(app);
@@ -942,7 +943,8 @@ const magicEdenScanner = {
   directoryPages: 0, directoryCollectionsAvailable: 0,
   cycleStartedAt: null, lastCycleCompletedAt: null, lastUpdatedAt: null,
   stateLoaded: false, savePending: false,
-  hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0
+  hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0,
+  activityPagesFetched: 0, activityPagesTruncated: 0
 };
 
 function loadMagicEdenScannerState() {
@@ -1189,18 +1191,35 @@ async function scanMagicEdenCollection(collection) {
   let succeeded = false;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    // Magic Eden supports up to 1,000 activity rows per request. Fetching
-    // one full page avoids spending 3 rate-limited requests to retrieve only
-    // 300 rows, and materially reduces the gap between collection refreshes.
-    const raw = await magicEdenGet(
-      '/collections/' + encodeURIComponent(symbol) + '/activities',
-      { offset: 0, limit: 100 }
+    // Magic Eden documents a maximum page size of 1,000. Read every page
+    // needed to cover the rolling 24-hour window instead of silently dropping
+    // all activity after the first 100 records of a busy collection.
+    const pageResult = await fetchRecentActivityPages(
+      async (offset, limit) => findListingRows(await magicEdenGet(
+        '/collections/' + encodeURIComponent(symbol) + '/activities',
+        { offset, limit }
+      )),
+      {
+        cutoff,
+        limit: 1000,
+        // Keep each collection scan bounded: the shared ME lane is paced at 550ms
+        // and serves both the hot scanner and the full directory scanner.
+        // Three 1,000-row pages cover up to 3,000 newest activities per pass;
+        // diagnostics flag collections that need deeper historical coverage.
+        maxPages: 3,
+        onPage: rows => {
+          magicEdenScanner.rawActivityRows += rows.length;
+          for (const item of rows) {
+            recordMagicEdenActivitySale(item, collection);
+            enqueueArbitrageListing(item, collection);
+          }
+        }
+      }
     );
-    const rows = findListingRows(raw);
-    magicEdenScanner.rawActivityRows += rows.length;
-    for (const item of rows) {
-      recordMagicEdenActivitySale(item, collection);
-      enqueueArbitrageListing(item, collection);
+    magicEdenScanner.activityPagesFetched += pageResult.pages;
+    if (pageResult.truncated) {
+      magicEdenScanner.activityPagesTruncated++;
+      console.warn('Magic Eden activity pagination reached its safety cap:', symbol, pageResult.pages);
     }
     succeeded = true;
     magicEdenCollectionScanAt.set(scanKey, Date.now());
@@ -1369,6 +1388,8 @@ async function getMagicEdenSalesSnapshot() {
     rawActivityRows: magicEdenScanner.rawActivityRows,
     activityTypeCounts: { ...magicEdenScanner.activityTypeCounts },
     activitySamples: magicEdenScanner.activitySamples.slice(0, 8),
+    activityPagesFetched: magicEdenScanner.activityPagesFetched,
+    activityPagesTruncated: magicEdenScanner.activityPagesTruncated,
     recognizedSaleRows: magicEdenScanner.recognizedSaleRows,
     missingTimestampSales: magicEdenScanner.missingTimestampSales,
     scanProgress: {
@@ -1591,7 +1612,7 @@ app.get('/api/market/collections', async (req, res) => {
     const magicEdenGroups = salesData.groups.filter(g => Boolean(g.collectionMeta?.collectionSymbol)).length;
     const unresolvedGroups = salesData.groups.filter(g => !(g.collectionMeta?.collectionAddress || g.collectionAddress || g.collectionMeta?.collectionSymbol))
       .slice(0,8).map(g => ({ nftSymbol:g.symbol, sampleMint:g.sampleMint, salesCount:g.salesCount }));
-    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden + Tensor', tensorSalesRows:salesData.sourceDiagnostics?.tensorSalesRows || 0, tensorStatus:salesData.sourceDiagnostics?.tensorStatus || null, sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, decodedSales:salesData.sales.length,
+    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden + Tensor', tensorSalesRows:salesData.sourceDiagnostics?.tensorSalesRows || 0, tensorStatus:salesData.sourceDiagnostics?.tensorStatus || null, sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activityPagesFetched:salesData.sourceDiagnostics?.activityPagesFetched || 0, activityPagesTruncated:salesData.sourceDiagnostics?.activityPagesTruncated || 0, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, decodedSales:salesData.sales.length,
       groupedSaleIdentities:salesData.groups.length, groupsResolvedToCollections:resolvedGroups, groupsResolvedToMagicEden:magicEdenGroups,
       groupsNotMatchedToCollections:Math.max(0,salesData.groups.length-resolvedGroups), unresolvedSamples:unresolvedGroups,
       note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. Tensor completed trades are added from the live public-RPC observer; its in-memory history starts when this service process starts.') };
