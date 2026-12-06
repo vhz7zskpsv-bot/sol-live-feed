@@ -240,4 +240,4 @@ function getSnapshot(minutes=15){
   status:{...state},summary:{collections:output.length,buys:rows.filter(x=>x.direction==='buy').length,sells:rows.filter(x=>x.direction==='sell').length,volumeSol:rows.reduce((a,x)=>a+x.priceSol*x.quantity,0)},
   items:output.slice(0,100),note:'Scores are activity indicators from decoded completed Tensor trades, not price predictions. Public RPC can be rate-limited; collection grouping falls back to individual NFT mint when metadata is unavailable.'};
 }
-module.exports={start,getSnapshot,getSalesSnapshot};
+module.exports={start,getSnapshot,getSalesSnapshot,normalizeMetadata};
