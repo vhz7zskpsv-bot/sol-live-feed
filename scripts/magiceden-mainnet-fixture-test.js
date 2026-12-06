@@ -1,0 +1,114 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { PROGRAMS, inspectProgramTransaction } = require('../magiceden-program-monitor');
+
+// Public Solscan-verified MMM Core fulfillment examples. No API key or paid
+// data provider is used by this integration check.
+const SIGNATURES = [
+  '4Zr9NPSp5QaR2uCbSbCPowLSWugrTD8eDQYp4dAeCXHD841U36DPktqLSN3Jkc4QMsdYUVBkPSgmccaT95ognjuY',
+  '5RSdh1CXQNkCQHxBBagdiGrvHRrcXGbgCNqAtpQzmDLRiEHGNVh6Kk8XYXvAe6frttbGrxZxoDR5kHHhgTmY4EwP',
+  '3fGcvH1gL6fDAgBsXm6m8hjgUC6MzkmZSeN5oy6Ua6WfPWRuKRZUiaLUz41b5PVXaxV8DhSQtmbsHnJ3a9Co7ih4'
+];
+const RPC_URLS = [
+  'https://api.mainnet-beta.solana.com',
+  'https://solana-rpc.publicnode.com'
+];
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function getTransactionFromRpc(url, signature) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getTransaction',
+          params: [signature, {
+            encoding: 'jsonParsed',
+            commitment: 'finalized',
+            maxSupportedTransactionVersion: 0
+          }]
+        }),
+        signal: controller.signal
+      });
+      if (response.status === 429 || response.status >= 500) {
+        throw new Error('HTTP ' + response.status);
+      }
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const payload = await response.json();
+      if (payload.error) throw new Error(payload.error.message || 'RPC error');
+      return payload.result || null;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await delay(800 * (attempt + 1));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError || new Error('RPC request failed');
+}
+
+async function fetchVerifiedTransaction(signature) {
+  const errors = [];
+  for (const url of RPC_URLS) {
+    try {
+      const transaction = await getTransactionFromRpc(url, signature);
+      if (transaction) return transaction;
+      errors.push(url + ': transaction not available');
+    } catch (error) {
+      errors.push(url + ': ' + error.message);
+    }
+  }
+  throw new Error(errors.join('; '));
+}
+
+(async () => {
+  const failures = [];
+  let verified = 0;
+
+  for (const signature of SIGNATURES) {
+    let transaction;
+    try {
+      transaction = await fetchVerifiedTransaction(signature);
+    } catch (error) {
+      failures.push(signature.slice(0, 8) + '… unavailable (' + error.message + ')');
+      continue;
+    }
+
+    const result = inspectProgramTransaction(transaction, PROGRAMS.MMM, signature);
+    assert.ok(
+      result.saleInstructionNames.includes('solMplCoreFulfillBuy'),
+      'Expected real MMM solMplCoreFulfillBuy instruction for ' + signature
+    );
+    assert.ok(
+      result.nftTransfers.some(item => item.standard === 'metaplex-core'),
+      'Expected decoded Metaplex Core TransferV1 for ' + signature
+    );
+    assert.equal(result.paymentEvidence, true, 'Expected payment-like balance evidence for ' + signature);
+    assert.equal(result.classification, 'sale_candidate_unverified');
+    verified++;
+    console.log(JSON.stringify({
+      signature,
+      slot: result.slot,
+      instructionNames: result.instructionNames,
+      nftTransfers: result.nftTransfers,
+      classification: result.classification
+    }));
+    break;
+  }
+
+  assert.ok(verified > 0, 'No public mainnet MMM Core sale fixture could be fetched. ' + failures.join(' | '));
+  console.log('Real Solana mainnet MMM Core sale fixture passed.');
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
