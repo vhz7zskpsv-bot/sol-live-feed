@@ -152,6 +152,8 @@ const matchedSale = {
   price: 1.9, priceInfo: { solPrice: { address: 'So11111111111111111111111111111111111111112', decimals: 9 } }
 };
 assert.equal(findMatchingMagicEdenSaleActivity([matchedSale], expectedSale), matchedSale);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, slot: 99 }], { ...expectedSale, slot: 100 }), null);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, slot: 100 }], { ...expectedSale, slot: 100 }).signature, 'fixture-signature');
 assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, signature: 'other-signature' }], expectedSale), null);
 assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, tokenMint: 'other-mint' }], expectedSale), null);
 assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, seller: 'wrong-seller' }], expectedSale), null);
