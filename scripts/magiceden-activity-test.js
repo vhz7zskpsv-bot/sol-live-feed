@@ -38,6 +38,25 @@ const { fetchRecentActivityPages } = require('../magiceden-activity-pages');
   assert.equal(cappedCalls, 2);
   assert.equal(capped.truncated, true);
 
+
+  // A scanner visit can resume at a saved offset and advance exactly one page.
+  const resumedOffsets = [];
+  const resumed = await fetchRecentActivityPages(async (offset, limit) => {
+    resumedOffsets.push([offset, limit]);
+    return Array.from({ length: limit }, (_, i) => ({
+      blockTime: Math.floor(Date.now() / 1000) - (offset + i)
+    }));
+  }, { cutoff: Date.now() - 24 * 60 * 60 * 1000, startOffset: 300, limit: 100, maxPages: 1 });
+  assert.deepEqual(resumedOffsets, [[300, 100]]);
+  assert.equal(resumed.nextOffset, 400);
+  assert.equal(resumed.truncated, true);
+
+  // A short final page marks the collection cycle complete and resets to newest.
+  const finalPage = await fetchRecentActivityPages(async () => [{ blockTime: Math.floor(Date.now() / 1000) }], {
+    cutoff: Date.now() - 24 * 60 * 60 * 1000, startOffset: 400, limit: 100, maxPages: 1
+  });
+  assert.equal(finalPage.nextOffset, 0);
+
   console.log('Magic Eden activity pagination tests passed.');
 })().catch(error => {
   console.error(error);
