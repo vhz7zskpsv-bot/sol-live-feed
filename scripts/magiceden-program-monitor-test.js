@@ -124,6 +124,8 @@ assert.equal(parsedCoreResult.nftTransfers.some(item => item.standard === 'metap
 assert.equal(inspectProgramTransaction(tx({ payment: false }), PROGRAMS.M2, 'sig3').classification, 'sale_instruction_and_nft_transfer_payment_unverified');
 assert.equal(inspectProgramTransaction(tx({ ownerChanged: false }), PROGRAMS.M2, 'sig4').classification, 'sale_instruction_without_observed_nft_transfer');
 assert.equal(inspectProgramTransaction(tx({ action: 'sell' }), PROGRAMS.M2, 'sig5').classification, 'known_non_sale_instruction');
+assert.equal(inspectProgramTransaction(tx({ action: 'buyV2' }), PROGRAMS.M2, 'sig-buyv2-transfer').classification, 'purchase_transfer_candidate_unverified');
+assert.equal(inspectProgramTransaction(tx({ action: 'buyV2', ownerChanged: false }), PROGRAMS.M2, 'sig-buyv2-no-transfer').classification, 'known_non_sale_instruction');
 assert.equal(SALE_INSTRUCTIONS.M2.includes('coreSell'), false);
 assert.equal(inspectProgramTransaction(tx({ action: 'coreSell' }), PROGRAMS.M2, 'sig-core-unknown').classification, 'program_activity_unclassified_instruction');
 assert.equal(inspectProgramTransaction(tx({ action: 'cancelSell' }), PROGRAMS.M2, 'sig6').classification, 'known_non_sale_instruction');
@@ -152,6 +154,8 @@ const matchedSale = {
   price: 1.9, priceInfo: { solPrice: { address: 'So11111111111111111111111111111111111111112', decimals: 9 } }
 };
 assert.equal(findMatchingMagicEdenSaleActivity([matchedSale], expectedSale), matchedSale);
+assert.equal(findMatchingMagicEdenSaleActivity([matchedSale], { ...expectedSale, from: null }), matchedSale);
+assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, seller: '' }], { ...expectedSale, from: null }), null);
 assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, slot: 99 }], { ...expectedSale, slot: 100 }), null);
 assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale, slot: 100 }], { ...expectedSale, slot: 100 }).signature, 'fixture-signature');
 assert.equal(findMatchingMagicEdenSaleActivity([{ ...matchedSale }], { ...expectedSale, slot: 100 }), null);
