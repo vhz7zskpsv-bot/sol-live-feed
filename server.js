@@ -1374,13 +1374,16 @@ async function getMagicEdenSalesSnapshot() {
   const collections = magicEdenScanner.collections;
   const magicEdenSales = [...magicEdenScanner.salesById.values()];
   let bitquerySales = [], bitqueryError = null;
-  // Bitquery is a supplemental global Magic Eden trade feed. Keep it isolated
-  // from the collection-directory scanner and fail open to the existing feed.
-  try {
-    bitquerySales = await getBitquerySalesSnapshot();
-  } catch (error) {
-    bitqueryError = error.message;
-    console.warn('Bitquery supplemental Magic Eden sales feed unavailable:', error.status || 'network', error.message);
+  // Paid-credit Bitquery enrichment is opt-in. The free Magic Eden collection
+  // activity scanner remains the default sales source; enable this only when
+  // the operator explicitly configures BITQUERY_SALES_ENABLED=true.
+  if (process.env.BITQUERY_SALES_ENABLED === 'true') {
+    try {
+      bitquerySales = await getBitquerySalesSnapshot();
+    } catch (error) {
+      bitqueryError = error.message;
+      console.warn('Bitquery supplemental Magic Eden sales feed unavailable:', error.status || 'network', error.message);
+    }
   }
   const merged = new Map();
   for (const sale of [...magicEdenSales, ...bitquerySales]) {
@@ -1398,7 +1401,7 @@ async function getMagicEdenSalesSnapshot() {
     .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
   return {
     sales, collections, errors: [...magicEdenScanner.errors],
-    discoverySource: 'Magic Eden collection activity + supplemental Bitquery global Magic Eden trades',
+    discoverySource: process.env.BITQUERY_SALES_ENABLED === 'true' ? 'Magic Eden collection activity + optional Bitquery global Magic Eden trades' : 'Magic Eden collection activity only (Bitquery disabled by default)',
     bitquerySalesRows: bitquerySales.length,
     bitqueryError,
     directoryPages: magicEdenScanner.directoryPages,
