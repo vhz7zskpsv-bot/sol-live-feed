@@ -3,6 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
+const { fetchRecentActivityPages } = require('./magiceden-activity-pages');
 
 const app = express();
 const server = http.createServer(app);
@@ -942,7 +943,8 @@ const magicEdenScanner = {
   directoryPages: 0, directoryCollectionsAvailable: 0,
   cycleStartedAt: null, lastCycleCompletedAt: null, lastUpdatedAt: null,
   stateLoaded: false, savePending: false,
-  hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0
+  hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0,
+  activityPagesFetched: 0, activityPagesTruncated: 0
 };
 
 function loadMagicEdenScannerState() {
@@ -1189,18 +1191,31 @@ async function scanMagicEdenCollection(collection) {
   let succeeded = false;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    // Magic Eden supports up to 1,000 activity rows per request. Fetching
-    // one full page avoids spending 3 rate-limited requests to retrieve only
-    // 300 rows, and materially reduces the gap between collection refreshes.
-    const raw = await magicEdenGet(
-      '/collections/' + encodeURIComponent(symbol) + '/activities',
-      { offset: 0, limit: 100 }
+    // Magic Eden documents a maximum page size of 1,000. Read every page
+    // needed to cover the rolling 24-hour window instead of silently dropping
+    // all activity after the first 100 records of a busy collection.
+    const pageResult = await fetchRecentActivityPages(
+      async (offset, limit) => findListingRows(await magicEdenGet(
+        '/collections/' + encodeURIComponent(symbol) + '/activities',
+        { offset, limit }
+      )),
+      {
+        cutoff,
+        limit: 1000,
+        maxPages: 50,
+        onPage: rows => {
+          magicEdenScanner.rawActivityRows += rows.length;
+          for (const item of rows) {
+            recordMagicEdenActivitySale(item, collection);
+            enqueueArbitrageListing(item, collection);
+          }
+        }
+      }
     );
-    const rows = findListingRows(raw);
-    magicEdenScanner.rawActivityRows += rows.length;
-    for (const item of rows) {
-      recordMagicEdenActivitySale(item, collection);
-      enqueueArbitrageListing(item, collection);
+    magicEdenScanner.activityPagesFetched += pageResult.pages;
+    if (pageResult.truncated) {
+      magicEdenScanner.activityPagesTruncated++;
+      console.warn('Magic Eden activity pagination reached its safety cap:', symbol, pageResult.pages);
     }
     succeeded = true;
     magicEdenCollectionScanAt.set(scanKey, Date.now());
