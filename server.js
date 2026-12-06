@@ -2019,8 +2019,9 @@ async function runMagicEdenProgramMonitor() {
         ]);
         for (const item of Array.isArray(signatures) ? signatures : []) {
           const signature = String(item?.signature || '');
-          if (!signature || magicEdenProgramMonitor.seen.has(signature)) continue;
-          magicEdenProgramMonitor.seen.add(signature);
+          const seenKey = label + '|' + signature;
+          if (!signature || magicEdenProgramMonitor.seen.has(seenKey)) continue;
+          magicEdenProgramMonitor.seen.add(seenKey);
           magicEdenProgramMonitor.queues[label].push({
             signature, programId, slot: item.slot ?? null, blockTime: item.blockTime ?? null
           });
