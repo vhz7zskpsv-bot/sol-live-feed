@@ -1684,7 +1684,7 @@ app.get('/api/market/collections', async (req, res) => {
         'Magic Eden public read endpoints are rate-limited; collection metadata is cached.',
         'Unresolved assets remain in recent sales and diagnostics but are not shown as collections.',
         'Magic Eden collection activity is limited to the rotating directory scan and 100 activity rows per collection request.',
-         'M2/MMM on-chain supplement currently samples up to 5 recent signatures per program every 2 minutes and processes up to 2 transactions per program per cycle; it is not a complete global chain index.',
+         'M2/MMM on-chain supplement currently samples up to 5 recent signatures per program every 2 minutes and processes that batch in the same cycle; it is not a complete global chain index.',
       ] });
   } catch (error) {
     console.error('NFT marketplace feed failed:', error.status || 'network', error.message);
@@ -2006,7 +2006,7 @@ const magicEdenProgramMonitor = {
 };
 const PROGRAM_SCAN_INTERVAL_MS = 120000;
 const PROGRAM_SIGNATURE_LIMIT = 5;
-const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 2;
+const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = PROGRAM_SIGNATURE_LIMIT;
 
 function waitForProgramScan(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
