@@ -15,16 +15,21 @@ const SALE_INSTRUCTIONS = Object.freeze({
     'solOcpFulfillBuy', 'solOcpFulfillSell',
     'solMip1FulfillSell', 'solMip1FulfillBuy',
     'solExtFulfillSell', 'solExtFulfillBuy',
-    'solMplCoreFulfillSell', 'solMplCoreFulfillBuy'
+    'solMplCoreFulfillSell', 'solMplCoreFulfillBuy',
+    // Recognize cNFT fulfillment for diagnostics only. Bubblegum ownership proof
+    // is not decoded here, so it cannot become a sale candidate.
+    'cnftFulfillBuy'
   ]
 });
 
 const NON_SALE_INSTRUCTIONS = Object.freeze({
-  M2: ['sell', 'cancelSell', 'buy', 'buyV2', 'cancelBuy', 'deposit', 'withdraw',
+  M2: ['withdrawFromTreasury', 'updateAuctionHouse', 'createAuctionHouse', 'withdrawByMmm',
+    'sell', 'cancelSell', 'buy', 'buyV2', 'cancelBuy', 'deposit', 'withdraw',
     'mip1Sell', 'mip1CancelSell', 'ocpSell', 'ocpCancelSell'],
   MMM: ['createPool', 'updatePool', 'updateAllowlists', 'solClosePool',
     'solDepositBuy', 'solWithdrawBuy', 'withdrawSell', 'depositSell',
     'ocpDepositSell', 'ocpWithdrawSell', 'mip1DepositSell', 'mip1WithdrawSell',
+    'mplCoreDepositSell', 'mplCoreWithdrawSell',
     'closeIfBalanceInvalid', 'setSharedEscrow', 'extDepositSell', 'extWithdrawSell']
 });
 
