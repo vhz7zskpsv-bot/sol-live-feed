@@ -131,8 +131,7 @@ async function fetchVerifiedTransaction(signature) {
     assert.equal(m2SaleRow.mint, M2_FIXTURE_MINT);
     assert.equal(m2SaleRow.source, 'magiceden_v2');
     assert.equal(Number(m2SaleRow.price), 1.69);
-    if (m2SaleRow?.signature) {
-      try {
+    {
         const m2Transaction = await fetchVerifiedTransaction(m2SaleRow.signature);
         const m2Result = inspectProgramTransaction(m2Transaction, PROGRAMS.M2, m2SaleRow.signature);
         const mmmResult = inspectProgramTransaction(m2Transaction, PROGRAMS.MMM, m2SaleRow.signature);
@@ -145,6 +144,7 @@ async function fetchVerifiedTransaction(signature) {
           { buyer: m2SaleRow.buyer, seller: m2SaleRow.seller },
           'Expected M2 sale account layout to identify the same buyer and seller as Magic Eden'
         );
+        assert.equal(m2Result.marketplaceParticipants?.source, 'M2 legacy sale account prefix', 'Expected the real M2 seller account prefix to be decoded');
         const m2ExactMatch = findMatchingMagicEdenSaleActivity(activityRows, {
           signature: m2SaleRow.signature, mint: m2SaleRow.mint,
           from: m2Result.marketplaceParticipants.seller,
@@ -172,9 +172,6 @@ async function fetchVerifiedTransaction(signature) {
           mmmSaleInstructionNames: mmmResult.saleInstructionNames,
           allInstructions
         }));
-      } catch (error) {
-        console.log('Magic Eden v2 M2 transaction probe unavailable:', error.message);
-      }
     }
     console.log('Magic Eden token activity probe:', JSON.stringify({
       status: activityResponse.status,
