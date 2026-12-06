@@ -98,6 +98,9 @@ async function fetchVerifiedTransaction(signature) {
       result.nftTransfers.some(item => item.standard === 'metaplex-core'),
       'Expected decoded Metaplex Core TransferV1 for ' + signature
     );
+    const coreTransfer = result.nftTransfers.find(item => item.standard === 'metaplex-core');
+    assert.equal(coreTransfer.from, 'J4PsTJAG11fpsaXeJbJAFBj2qGVz8zyvepvC7MMQhAVy', 'Expected actual MMM fulfiller/seller');
+    assert.equal(coreTransfer.to, 'BZhmPHBg6aTsinr2hBDnehLYJMsaoscHJuxRoJRsTG6V', 'Expected buy-pool owner/new NFT owner');
     assert.equal(result.paymentEvidence, true, 'Expected payment-like balance evidence for ' + signature);
     assert.equal(result.classification, 'sale_candidate_unverified');
     verified++;
