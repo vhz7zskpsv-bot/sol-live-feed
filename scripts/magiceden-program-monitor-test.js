@@ -134,7 +134,7 @@ const m2CorePurchase = tx({ program: 'M2', action: 'buyV2' });
 m2CorePurchase.transaction.message.instructions.push({
   programId: PROGRAMS.M2,
   accounts: ['buyer', 'buyer', 'seller', 'notary', 'programAsSigner'],
-  data: 'unknown-m2-sale-instruction'
+  data: 'E83UiFHzJvCHCCcqMWpVAud7bdpDm'
 });
 const m2Participants = inspectProgramTransaction(m2CorePurchase, PROGRAMS.M2, 'sig-m2-core-sale').marketplaceParticipants;
 assert.deepEqual(m2Participants, {
