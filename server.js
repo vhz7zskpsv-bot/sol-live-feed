@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
-const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity } = require('./magiceden-program-monitor');
+const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
 
 const app = express();
@@ -286,6 +286,36 @@ async function postSolanaRpc(url, method, params, extraHeaders = {}) {
   return payload.result;
 }
 
+let tatumRpcQueue = Promise.resolve();
+let tatumRpcLastStartedAt = 0;
+const TATUM_RPC_MIN_INTERVAL_MS = 1100;
+
+async function tatumRpc(method, params) {
+  if (!TATUM_MAINNET_API_KEY) throw new Error('TATUM_MAINNET_API_KEY is not configured');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const scheduled = tatumRpcQueue.then(async () => {
+      const wait = Math.max(0, TATUM_RPC_MIN_INTERVAL_MS - (Date.now() - tatumRpcLastStartedAt));
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      tatumRpcLastStartedAt = Date.now();
+    });
+    tatumRpcQueue = scheduled.catch(() => {});
+    await scheduled;
+    try {
+      return await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
+        'x-api-key': TATUM_MAINNET_API_KEY
+      });
+    } catch (error) {
+      if (!isRetryableRpcError(error) || attempt === 2) throw error;
+      const backoffMs = 1500 * (2 ** attempt);
+      console.warn('Tatum Mainnet RPC transient failure; retrying through shared rate limiter', {
+        method, status: error.status || 'network', attempt: attempt + 1, backoffMs
+      });
+      await new Promise(resolve => setTimeout(resolve, backoffMs));
+    }
+  }
+  throw new Error('Tatum Mainnet RPC retry attempts exhausted');
+}
+
 async function solanaPublicRpcRequest(method, params) {
   const wait = Math.max(0, 900 - (Date.now() - solanaRpcLastStartedAt));
   if (wait) await new Promise(resolve => setTimeout(resolve, wait));
@@ -319,9 +349,7 @@ async function solanaPublicRpcRequest(method, params) {
     console.warn('Solana public RPC failed; trying Tatum Mainnet RPC fallback', {
       method, primaryStatus: primaryError?.status || 'network'
     });
-    const result = await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
-      'x-api-key': TATUM_MAINNET_API_KEY
-    });
+    const result = await tatumRpc(method, params);
     console.info('Tatum Mainnet RPC fallback succeeded', { method });
     return result;
   } catch (fallbackError) {
@@ -2029,10 +2057,7 @@ function waitForProgramScan(ms) {
 }
 
 async function tatumProgramRpc(method, params) {
-  if (!TATUM_MAINNET_API_KEY) throw new Error('TATUM_MAINNET_API_KEY is not configured');
-  return postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
-    'x-api-key': TATUM_MAINNET_API_KEY
-  });
+  return tatumRpc(method, params);
 }
 
 async function runMagicEdenProgramMonitor() {
