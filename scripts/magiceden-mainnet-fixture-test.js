@@ -84,6 +84,11 @@ async function fetchVerifiedTransaction(signature) {
       continue;
     }
 
+    const coreInstructions = (transaction.meta?.innerInstructions || [])
+      .flatMap(group => group.instructions || [])
+      .filter(ix => ix.programId === 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d')
+      .map(ix => ({ accounts: ix.accounts || null, data: ix.data || null, parsed: ix.parsed || null }));
+    console.log('Raw MPL Core transfer instructions:', JSON.stringify(coreInstructions));
     const result = inspectProgramTransaction(transaction, PROGRAMS.MMM, signature);
     assert.ok(
       result.saleInstructionNames.includes('solMplCoreFulfillBuy'),
