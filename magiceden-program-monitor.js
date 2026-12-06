@@ -190,6 +190,36 @@ function findMatchingMagicEdenSaleActivity(rows, expected) {
   }) || null;
 }
 
+function findM2SaleParticipants(instructions, keys, nftTransfers) {
+  const transferBuyers = new Set((nftTransfers || []).map(item => String(item?.to || '')).filter(Boolean));
+  if (!transferBuyers.size) return null;
+  for (const ix of instructions) {
+    if (resolveProgramId(ix, keys) !== PROGRAMS.M2) continue;
+    const accounts = Array.isArray(ix.accounts) ? ix.accounts.map(account => {
+      if (typeof account === 'number') return keys[account] || '';
+      return keyString(account);
+    }) : [];
+    if (accounts.length < 3) continue;
+    const decoded = decodeInstruction(ix, PROGRAMS.M2, 'M2');
+    if (decoded.name === 'executeSaleV2' && transferBuyers.has(accounts[0]) && accounts[1]) {
+      return { buyer: accounts[0], seller: accounts[1], source: 'M2 executeSaleV2 account layout' };
+    }
+    if (['mip1ExecuteSaleV2', 'ocpExecuteSaleV2'].includes(decoded.name) &&
+        transferBuyers.has(accounts[1]) && accounts[2]) {
+      return { buyer: accounts[1], seller: accounts[2], source: 'M2 extended sale account layout' };
+    }
+    // Some deployed M2 MIP1 sale transactions have an older discriminator not
+    // present in the current public IDL. Their account prefix is payer,buyer,
+    // seller,notary,programAsSigner. Require buyer to equal the observed NFT
+    // recipient; final promotion still requires an exact Magic Eden activity.
+    if (!decoded.name && accounts.length >= 5 && transferBuyers.has(accounts[1]) &&
+        accounts[2] && accounts[2] !== accounts[1]) {
+      return { buyer: accounts[1], seller: accounts[2], source: 'M2 legacy sale account prefix' };
+    }
+  }
+  return null;
+}
+
 function inspectProgramTransaction(transaction, programId, signature) {
   if (!transaction) return { signature, programId, classification: 'transaction_unavailable' };
   const meta = transaction.meta || {};
@@ -233,6 +263,7 @@ function inspectProgramTransaction(transaction, programId, signature) {
     Number.isFinite(Number(amount)) && Number.isFinite(Number(postLamports[index])) &&
     Math.abs(Number(postLamports[index]) - Number(amount)) > Number(meta.fee || 0) + 1000);
   const paymentEvidence = fungibleChanges.size > 0 || nativeLamportMovement;
+  const marketplaceParticipants = findM2SaleParticipants(instructions, keys, nftTransfers);
   const saleInstructions = decodedInstructions.filter(item => item.sale);
   const nonSaleInstructions = decodedInstructions.filter(item => item.knownNonSale);
   // M2 buyV2 normally creates a buyer trade state, not a sale by itself. When
@@ -253,6 +284,7 @@ function inspectProgramTransaction(transaction, programId, signature) {
     classification,
     instructionNames: decodedInstructions.map(item => item.name).filter(Boolean),
     saleInstructionNames: saleInstructions.map(item => item.name),
+    marketplaceParticipants,
     nftTransfers,
     paymentEvidence,
     fungiblePaymentMints: [...fungibleChanges],
