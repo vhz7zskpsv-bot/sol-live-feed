@@ -1475,7 +1475,7 @@ async function getMagicEdenSalesSnapshot() {
     .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
   return {
     sales, collections, errors: [...magicEdenScanner.errors],
-    discoverySource: process.env.BITQUERY_SALES_ENABLED === 'true' ? 'Magic Eden collection activity + optional Bitquery global Magic Eden trades' : 'Magic Eden collection activity only (Bitquery disabled by default)',
+    discoverySource: process.env.BITQUERY_SALES_ENABLED === 'true' ? 'Magic Eden collection activity + exact-match M2/MMM on-chain sales + optional Bitquery trades' : 'Magic Eden collection activity + exact-match M2/MMM on-chain sales (Bitquery disabled by default)',
     bitquerySalesRows: bitquerySales.length,
     bitqueryError,
     directoryPages: magicEdenScanner.directoryPages,
@@ -1527,7 +1527,7 @@ async function getGlobalNftSales(minutes) {
     await Promise.all(lookupCandidates.slice(0,16).map(async g => { g.collectionMeta = await lookupCollectionFromMint(g.sampleMint); }));
     for (const g of lookupCandidates.slice(16)) lookupCollectionFromMint(g.sampleMint).catch(() => null);
     const groupedSales = [...groups.values()].sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol);
-    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity only', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
+    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity + exact-signature M2/MMM token-activity matches', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
     salesCache.set(minutes,{at:Date.now(),data});
     return data;
   })();
@@ -1664,12 +1664,13 @@ app.get('/api/market/collections', async (req, res) => {
       note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. This endpoint contains Magic Eden sales only; Tensor sales are available from the separate Tensor Sales endpoint.') };
     res.json({ success:true, minutes, collections, activeCollections:collections.length, directoryCount:collections.length,
       directoryPages:1, directoryHasMore:false, sales:salesData.sales, salesDiagnostics, providerErrors:{},
-      sources:{ sales:'Magic Eden collection activity only', tensorSales:'Separate Tensor Marketplace + AMM live WebSocket observer via public Solana RPC', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
+      sources:{ sales:'Magic Eden collection activity + exact-signature M2/MMM on-chain matches', tensorSales:'Separate Tensor Marketplace + AMM live WebSocket observer via public Solana RPC', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
       limitations:[
         'Collection cards are grouped by Magic Eden collection symbol or on-chain collection address, never by an individual NFT name.',
         'Magic Eden public read endpoints are rate-limited; collection metadata is cached.',
         'Unresolved assets remain in recent sales and diagnostics but are not shown as collections.',
-        'Magic Eden collection activity is limited to the current directory scan and 100 activity rows per collection request.',
+        'Magic Eden collection activity is limited to the rotating directory scan and 100 activity rows per collection request.',
+         'M2/MMM on-chain supplement currently samples up to 5 recent signatures per program every 2 minutes and processes up to 2 transactions per program per cycle; it is not a complete global chain index.',
       ] });
   } catch (error) {
     console.error('NFT marketplace feed failed:', error.status || 'network', error.message);
@@ -2114,6 +2115,6 @@ server.listen(PORT, '0.0.0.0', () => {
   } else {
     console.log('Tatum M2/MMM diagnostic monitor disabled: TATUM_MAINNET_API_KEY missing.');
   }
-  console.log('Sales feed: Magic Eden public collection activity scanner (up to 1,000 rows per collection request).');
+  console.log('Sales feed: Magic Eden collection activity plus M2/MMM on-chain sales only after exact token-activity signature match.');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
 });
