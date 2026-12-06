@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { PROGRAMS, inspectProgramTransaction } = require('../magiceden-program-monitor');
+const { PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity } = require('../magiceden-program-monitor');
 
 // Public Solscan-verified MMM Core fulfillment examples. No API key or paid
 // data provider is used by this integration check.
@@ -107,6 +107,15 @@ async function fetchVerifiedTransaction(signature) {
       [row.signature, row.txSignature, row.tx_signature, row.transaction_id, row.txid]
         .some(value => String(value || '') === signature)
     ) || null;
+    const exactSaleMatch = findMatchingMagicEdenSaleActivity(activityRows, {
+      signature, mint,
+      from: result.nftTransfers.find(item => item.standard === 'metaplex-core')?.from,
+      to: result.nftTransfers.find(item => item.standard === 'metaplex-core')?.to,
+      slot: result.slot
+    });
+    assert.ok(exactSaleMatch, 'Magic Eden token activity must match the exact on-chain signature, mint, buyer, seller, slot and SOL price');
+    assert.equal(Number(exactSaleMatch.price), 1.9, 'Expected the public Magic Eden recorded price for the fixture');
+
     console.log('Magic Eden token activity probe:', JSON.stringify({
       status: activityResponse.status,
       bodyType: Array.isArray(activityBody) ? 'array' : typeof activityBody,
