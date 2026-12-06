@@ -46,9 +46,23 @@ function tx({ program = 'M2', action, ownerChanged = true, payment = true, faile
 // solMplCoreFulfillBuy instruction is used by successful real transactions.
 for (const [program, names] of Object.entries(SALE_INSTRUCTIONS)) {
   for (const name of names) {
-    const result = inspectProgramTransaction(tx({ program, action: name }), PROGRAMS[program], 'sig-' + program + '-' + name);
-    assert.equal(result.classification, 'sale_candidate_unverified', program + ':' + name);
+    const noCnfTOwnershipProof = name === 'cnftFulfillBuy';
+    const result = inspectProgramTransaction(tx({
+      program, action: name, ownerChanged: !noCnfTOwnershipProof
+    }), PROGRAMS[program], 'sig-' + program + '-' + name);
+    assert.equal(
+      result.classification,
+      noCnfTOwnershipProof ? 'sale_instruction_without_observed_nft_transfer' : 'sale_candidate_unverified',
+      program + ':' + name
+    );
     assert.deepEqual(result.saleInstructionNames, [name]);
+  }
+}
+
+for (const [program, names] of Object.entries(NON_SALE_INSTRUCTIONS)) {
+  for (const name of names) {
+    const result = inspectProgramTransaction(tx({ program, action: name }), PROGRAMS[program], 'sig-nonsale-' + program + '-' + name);
+    assert.equal(result.classification, 'known_non_sale_instruction', program + ':' + name);
   }
 }
 
