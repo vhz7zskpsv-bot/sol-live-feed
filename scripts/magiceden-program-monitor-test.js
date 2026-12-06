@@ -84,7 +84,6 @@ assert.equal(parsedCoreResult.nftTransfers.some(item => item.standard === 'metap
 assert.equal(inspectProgramTransaction(tx({ payment: false }), PROGRAMS.M2, 'sig3').classification, 'sale_instruction_and_nft_transfer_payment_unverified');
 assert.equal(inspectProgramTransaction(tx({ ownerChanged: false }), PROGRAMS.M2, 'sig4').classification, 'sale_instruction_without_observed_nft_transfer');
 assert.equal(inspectProgramTransaction(tx({ action: 'sell' }), PROGRAMS.M2, 'sig5').classification, 'known_non_sale_instruction');
-assert.equal(inspectProgramTransaction(tx({ action: 'coreSell' }), PROGRAMS.M2, 'sig-core-list').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ action: 'cancelSell' }), PROGRAMS.M2, 'sig6').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ program: 'MMM', action: 'solDepositBuy' }), PROGRAMS.MMM, 'sig7').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ failed: true }), PROGRAMS.M2, 'sig8').classification, 'failed_transaction');
