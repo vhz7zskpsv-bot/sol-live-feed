@@ -20,7 +20,7 @@ async function fetchRecentActivityPages(fetchPage, options = {}) {
   const limit = Math.min(1000, Math.max(1, Number(options.limit) || 1000));
   const cutoff = Number(options.cutoff) || (Date.now() - 24 * 60 * 60 * 1000);
   const maxPages = Math.min(100, Math.max(1, Number(options.maxPages) || 50));
-  let offset = 0;
+  let offset = Math.max(0, Number(options.startOffset) || 0);
   let pages = 0;
   let rowsFetched = 0;
   let truncated = false;
@@ -40,7 +40,7 @@ async function fetchRecentActivityPages(fetchPage, options = {}) {
   }
 
   if (!finished && pages === maxPages && rowsFetched >= pages * limit) truncated = true;
-  return { pages, rowsFetched, truncated };
+  return { pages, rowsFetched, truncated, nextOffset: finished ? 0 : offset };
 }
 
 module.exports = { activityTimestamp, fetchRecentActivityPages };
