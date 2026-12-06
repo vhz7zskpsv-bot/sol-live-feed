@@ -1,12 +1,72 @@
+const crypto = require('node:crypto');
+
 const PROGRAMS = Object.freeze({
   M2: 'M2mx93ekt1fmXSVkTrUL9xVFHkmME8HTUi5Cyc5aF7K',
   MMM: 'mmm3XBJg5gk8XJxEKBvdgptZz6SgK4tXvn36sodowMc'
+});
+
+// Names verified against me-foundation/m2 and me-foundation/mmm source/IDL.
+// Only fulfillment/execution instructions are sale actions; list, bid, deposit,
+// withdraw and cancellation instructions are deliberately excluded.
+const SALE_INSTRUCTIONS = Object.freeze({
+  M2: ['executeSaleV2', 'mip1ExecuteSaleV2', 'ocpExecuteSaleV2'],
+  MMM: [
+    'solFulfillBuy', 'solFulfillSell',
+    'solOcpFulfillBuy', 'solOcpFulfillSell',
+    'solMip1FulfillSell', 'solMip1FulfillBuy',
+    'solExtFulfillSell', 'solExtFulfillBuy',
+    'solMplCoreFulfillSell', 'solMplCoreFulfillBuy',
+    'cnftFulfillBuy'
+  ]
+});
+
+const NON_SALE_INSTRUCTIONS = Object.freeze({
+  M2: ['sell', 'cancelSell', 'buy', 'buyV2', 'cancelBuy', 'deposit', 'withdraw',
+    'mip1Sell', 'mip1CancelSell', 'ocpSell', 'ocpCancelSell'],
+  MMM: ['createPool', 'updatePool', 'updateAllowlists', 'solClosePool',
+    'solDepositBuy', 'solWithdrawBuy', 'withdrawSell', 'depositSell',
+    'ocpDepositSell', 'ocpWithdrawSell', 'mip1DepositSell', 'mip1WithdrawSell',
+    'closeIfBalanceInvalid', 'setSharedEscrow', 'extDepositSell', 'extWithdrawSell']
 });
 
 function keyString(key) {
   if (typeof key === 'string') return key;
   return key && typeof key === 'object' ? String(key.pubkey || key.toBase58?.() || '') : '';
 }
+
+function camelToSnake(name) {
+  return String(name).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+function anchorDiscriminator(name) {
+  return crypto.createHash('sha256').update('global:' + camelToSnake(name)).digest().subarray(0, 8);
+}
+
+function decodeBase58(value) {
+  if (typeof value !== 'string' || !value.length) return Buffer.alloc(0);
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let number = 0n;
+  for (const char of value) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return Buffer.alloc(0);
+    number = number * 58n + BigInt(digit);
+  }
+  let hex = number.toString(16);
+  if (hex.length % 2) hex = '0' + hex;
+  const body = number === 0n ? Buffer.alloc(0) : Buffer.from(hex, 'hex');
+  let leadingZeroes = 0;
+  while (leadingZeroes < value.length && value[leadingZeroes] === '1') leadingZeroes++;
+  return Buffer.concat([Buffer.alloc(leadingZeroes), body]);
+}
+
+function buildInstructionLookup() {
+  const lookup = new Map();
+  for (const [label, names] of Object.entries({ M2: [...SALE_INSTRUCTIONS.M2, ...NON_SALE_INSTRUCTIONS.M2], MMM: [...SALE_INSTRUCTIONS.MMM, ...NON_SALE_INSTRUCTIONS.MMM] })) {
+    for (const name of names) lookup.set(PROGRAMS[label] + ':' + anchorDiscriminator(name).toString('hex'), { program: label, name });
+  }
+  return lookup;
+}
+const INSTRUCTION_LOOKUP = buildInstructionLookup();
 
 function flattenInstructions(transaction) {
   const message = transaction?.transaction?.message || transaction?.message || {};
@@ -16,6 +76,62 @@ function flattenInstructions(transaction) {
   return { message, instructions: [...outer, ...inner] };
 }
 
+function resolveProgramId(ix, keys) {
+  if (ix?.programId) return keyString(ix.programId);
+  if (Number.isInteger(ix?.programIdIndex)) return keys[ix.programIdIndex] || '';
+  return '';
+}
+
+function decodeInstruction(ix, programId, programLabel) {
+  const parsedName = ix?.parsed?.type || ix?.parsed?.info?.instruction || ix?.name || ix?.data?.name || null;
+  const data = typeof ix?.data === 'string' ? decodeBase58(ix.data) : Buffer.alloc(0);
+  const decoded = data.length >= 8 ? INSTRUCTION_LOOKUP.get(programId + ':' + data.subarray(0, 8).toString('hex')) : null;
+  const name = decoded?.name || (parsedName ? String(parsedName) : null);
+  const label = decoded?.program || programLabel;
+  const sale = Boolean(name && SALE_INSTRUCTIONS[label]?.includes(name));
+  const knownNonSale = Boolean(name && NON_SALE_INSTRUCTIONS[label]?.includes(name));
+  return { program: label, name, sale, knownNonSale, discriminator: data.length >= 8 ? data.subarray(0, 8).toString('hex') : null };
+}
+
+function aggregateNftOwners(balances) {
+  const owners = new Map();
+  for (const balance of balances) {
+    if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
+    const amount = BigInt(balance.uiTokenAmount?.amount || '0');
+    if (amount <= 0n) continue;
+    const key = balance.mint + '|' + balance.owner;
+    owners.set(key, (owners.get(key) || 0n) + amount);
+  }
+  return owners;
+}
+
+function findNftOwnershipChanges(pre, post) {
+  const before = aggregateNftOwners(pre);
+  const after = aggregateNftOwners(post);
+  const mints = new Set([...before.keys(), ...after.keys()].map(key => key.split('|')[0]));
+  const transfers = [];
+  for (const mint of mints) {
+    const owners = new Set([...before.keys(), ...after.keys()]
+      .filter(key => key.startsWith(mint + '|')).map(key => key.slice(mint.length + 1)));
+    const decreases = [];
+    const increases = [];
+    for (const owner of owners) {
+      const delta = (after.get(mint + '|' + owner) || 0n) - (before.get(mint + '|' + owner) || 0n);
+      if (delta < 0n) decreases.push({ owner, amount: -delta });
+      if (delta > 0n) increases.push({ owner, amount: delta });
+    }
+    for (const from of decreases) {
+      for (const to of increases) {
+        const amount = from.amount < to.amount ? from.amount : to.amount;
+        if (amount > 0n && from.owner !== to.owner) {
+          transfers.push({ mint, from: from.owner, to: to.owner, amount: amount.toString() });
+        }
+      }
+    }
+  }
+  return transfers;
+}
+
 function inspectProgramTransaction(transaction, programId, signature) {
   if (!transaction) return { signature, programId, classification: 'transaction_unavailable' };
   const meta = transaction.meta || {};
@@ -23,43 +139,18 @@ function inspectProgramTransaction(transaction, programId, signature) {
 
   const { message, instructions } = flattenInstructions(transaction);
   const keys = (message.accountKeys || transaction?.transaction?.message?.accountKeys || []).map(keyString);
-  const invoked = instructions.some(ix => {
-    const id = ix.programId ? keyString(ix.programId) :
-      Number.isInteger(ix.programIdIndex) ? keys[ix.programIdIndex] : '';
-    return id === programId;
-  });
-  if (!invoked) return { signature, programId, slot: transaction.slot ?? null, classification: 'program_not_invoked' };
+  const programLabel = Object.keys(PROGRAMS).find(label => PROGRAMS[label] === programId) || null;
+  const decodedInstructions = [];
+  for (const ix of instructions) {
+    const invokedProgram = resolveProgramId(ix, keys);
+    if (invokedProgram !== programId) continue;
+    decodedInstructions.push(decodeInstruction(ix, invokedProgram, programLabel));
+  }
+  if (!decodedInstructions.length) return { signature, programId, slot: transaction.slot ?? null, classification: 'program_not_invoked' };
 
   const pre = Array.isArray(meta.preTokenBalances) ? meta.preTokenBalances : [];
   const post = Array.isArray(meta.postTokenBalances) ? meta.postTokenBalances : [];
-  const tokenOwners = new Map();
-  for (const balance of pre) {
-    if (Number(balance.uiTokenAmount?.decimals) !== 0) continue;
-    const mint = balance.mint;
-    if (!mint) continue;
-    const current = tokenOwners.get(mint) || { preOwners: new Set(), postOwners: new Set(), preAmount: 0, postAmount: 0 };
-    current.preOwners.add(balance.owner || '');
-    current.preAmount += Number(balance.uiTokenAmount?.amount || 0);
-    tokenOwners.set(mint, current);
-  }
-  for (const balance of post) {
-    if (Number(balance.uiTokenAmount?.decimals) !== 0) continue;
-    const mint = balance.mint;
-    if (!mint) continue;
-    const current = tokenOwners.get(mint) || { preOwners: new Set(), postOwners: new Set(), preAmount: 0, postAmount: 0 };
-    current.postOwners.add(balance.owner || '');
-    current.postAmount += Number(balance.uiTokenAmount?.amount || 0);
-    tokenOwners.set(mint, current);
-  }
-  const nftTransfers = [];
-  for (const [mint, state] of tokenOwners) {
-    const from = [...state.preOwners].filter(Boolean);
-    const to = [...state.postOwners].filter(Boolean);
-    if (from.length && to.length && from.some(owner => !to.includes(owner)) &&
-        state.preAmount > 0 && state.postAmount > 0) {
-      nftTransfers.push({ mint, from, to });
-    }
-  }
+  const nftTransfers = findNftOwnershipChanges(pre, post);
 
   const fungibleChanges = new Set();
   const fungibleBefore = new Map();
@@ -72,33 +163,39 @@ function inspectProgramTransaction(transaction, programId, signature) {
   for (const balance of pre) addFungible(fungibleBefore, balance);
   for (const balance of post) addFungible(fungibleAfter, balance);
   for (const key of new Set([...fungibleBefore.keys(), ...fungibleAfter.keys()])) {
-    if ((fungibleBefore.get(key) || 0n) !== (fungibleAfter.get(key) || 0n)) {
-      fungibleChanges.add(key.split('|')[0]);
-    }
+    if ((fungibleBefore.get(key) || 0n) !== (fungibleAfter.get(key) || 0n)) fungibleChanges.add(key.split('|')[0]);
   }
+
   const preLamports = Array.isArray(meta.preBalances) ? meta.preBalances : [];
   const postLamports = Array.isArray(meta.postBalances) ? meta.postBalances : [];
   const nativeLamportMovement = preLamports.some((amount, index) =>
     Number.isFinite(Number(amount)) && Number.isFinite(Number(postLamports[index])) &&
     Math.abs(Number(postLamports[index]) - Number(amount)) > Number(meta.fee || 0) + 1000);
   const paymentEvidence = fungibleChanges.size > 0 || nativeLamportMovement;
-  const instructionTypes = instructions
-    .map(ix => ix?.parsed?.type || ix?.data?.name || ix?.name || null)
-    .filter(Boolean).slice(0, 20);
+  const saleInstructions = decodedInstructions.filter(item => item.sale);
+  const nonSaleInstructions = decodedInstructions.filter(item => item.knownNonSale);
 
-  let classification = 'program_activity_no_nft_owner_change';
-  if (nftTransfers.length && paymentEvidence) classification = 'sale_candidate_unverified';
-  else if (nftTransfers.length) classification = 'nft_transfer_without_payment_evidence';
+  let classification = 'program_activity_unclassified_instruction';
+  if (saleInstructions.length && nftTransfers.length && paymentEvidence) classification = 'sale_candidate_unverified';
+  else if (saleInstructions.length && nftTransfers.length) classification = 'sale_instruction_and_nft_transfer_payment_unverified';
+  else if (saleInstructions.length) classification = 'sale_instruction_without_observed_nft_transfer';
+  else if (nonSaleInstructions.length === decodedInstructions.length) classification = 'known_non_sale_instruction';
 
   return {
     signature, programId, slot: transaction.slot ?? null,
     blockTime: transaction.blockTime ?? null,
-    classification, nftTransfers, paymentEvidence,
+    classification,
+    instructionNames: decodedInstructions.map(item => item.name).filter(Boolean),
+    saleInstructionNames: saleInstructions.map(item => item.name),
+    nftTransfers,
+    paymentEvidence,
     fungiblePaymentMints: [...fungibleChanges],
     nativeLamportMovement,
-    feeLamports: meta.fee ?? null,
-    instructionTypes
+    feeLamports: meta.fee ?? null
   };
 }
 
-module.exports = { PROGRAMS, inspectProgramTransaction };
+module.exports = {
+  PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS,
+  anchorDiscriminator, inspectProgramTransaction
+};
