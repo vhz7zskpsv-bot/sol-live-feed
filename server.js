@@ -460,35 +460,12 @@ async function scanRecentSolanaMintsFree() {
     if (group.sampleAssets.length < 6) group.sampleAssets.push(asset);
     grouped.set(key, group);
   }
-  // Enrich the newest collection groups with QuickNode's indexed collection asset count.
-  // This is one lightweight DAS count request per collection (no full inventory download).
+  // QuickNode DAS does not support the getGrouping method on this endpoint.
+  // Keep counts honest and request-free: these are observed mints from this scan,
+  // not the collection's total supply.
   const collectionRows = [...grouped.values()].filter(group => group.observedMints >= 1)
     .sort((a,b)=>new Date(b.latestMintAt||0)-new Date(a.latestMintAt||0));
-  for (const group of collectionRows.slice(0, 20)) {
-    if (!group.collectionAddress) {
-      group.mintedCount = group.observedMints;
-      group.mintedCountSource = 'Observed in this scan';
-      continue;
-    }
-    try {
-      const countResult = await quicknodeRpc('getGrouping', {
-        groupKey:'collection', groupValue:group.collectionAddress
-      });
-      if (Number.isFinite(Number(countResult?.group_size))) {
-        group.mintedCount = Number(countResult.group_size);
-        group.mintedCountSource = 'QuickNode DAS collection index';
-      } else {
-        group.mintedCount = group.observedMints;
-        group.mintedCountSource = 'Observed in this scan';
-      }
-    } catch (error) {
-      group.mintedCount = group.observedMints;
-      group.mintedCountSource = 'Observed in this scan';
-      console.warn('Collection mint count lookup failed:', group.name, error.status || 'network', error.message);
-    }
-    await new Promise(resolve => setTimeout(resolve, 400));
-  }
-  for (const group of collectionRows.slice(20)) {
+  for (const group of collectionRows) {
     group.mintedCount = group.observedMints;
     group.mintedCountSource = 'Observed in this scan';
   }
