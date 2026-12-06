@@ -119,10 +119,11 @@ function findMplCoreTransfers(instructions, keys) {
     const info = parsed?.info || {};
     const asset = String(info.asset || info.assetAddress || accounts[0] || '');
     const newOwner = String(info.newOwner || info.new_owner || accounts[4] || '');
-    if (asset && newOwner) transfers.push({
-      mint: asset, from: String(info.authority || info.owner || accounts[3] || ''),
-      to: newOwner, standard: 'metaplex-core'
-    });
+    const authority = String(info.authority || info.owner || accounts[3] || '');
+    // Anchor encodes an omitted optional Core authority as the Core program ID.
+    // MMM fulfill-buy uses account 2 (payer) as the seller in that case.
+    const from = authority && authority !== MPL_CORE_PROGRAM_ID ? authority : String(accounts[2] || '');
+    if (asset && newOwner) transfers.push({ mint: asset, from, to: newOwner, standard: 'metaplex-core' });
   }
   return transfers;
 }
