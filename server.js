@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
-const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction } = require('./magiceden-program-monitor');
+const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
 
 const app = express();
@@ -1183,11 +1183,115 @@ function recordMagicEdenActivitySale(item, collection) {
     collectionMeta, nftAmount: 1,
     price: price === null ? null : Number(price),
     priceCurrency: item.currency || item.paymentSymbol || item.priceCurrency || 'SOL',
-    priceCurrencyMint: item.currencyMint || item.paymentMint || null,
+    priceCurrencyMint: item.currencyMint || item.paymentMint || item.priceInfo?.solPrice?.address || null,
+    buyer: item.buyer || null,
+    seller: item.seller || null,
+    verifiedBy: item.verifiedBy || null,
     marketplace: 'Magic Eden'
   };
   const identity = signature ? signature + '|' + (mint || [time, sale.price ?? '', sale.name].join('|')) : [symbol, mint || '', time, sale.price ?? '', sale.name].join('|');
-  magicEdenScanner.salesById.set(identity, sale);
+  const prior = magicEdenScanner.salesById.get(identity);
+  // Preserve the stronger on-chain + exact Magic Eden activity verification if
+  // the rotating collection scanner later sees the same transaction.
+  if (prior?.verifiedBy && !sale.verifiedBy) return;
+  magicEdenScanner.salesById.set(identity, prior && sale.verifiedBy ? { ...prior, ...sale } : sale);
+}
+
+const magicEdenProgramActivityCache = new Map();
+
+async function promoteVerifiedMagicEdenProgramSale(result) {
+  if (!['sale_candidate_unverified', 'purchase_transfer_candidate_unverified'].includes(result?.classification)) return null;
+  const transfers = Array.isArray(result.nftTransfers) ? result.nftTransfers : [];
+  for (const transfer of transfers) {
+    if (!transfer?.mint || !transfer?.from || !transfer?.to) continue;
+    try {
+      const cacheKey = String(transfer.mint);
+      const cached = magicEdenProgramActivityCache.get(cacheKey);
+      let rows;
+      if (cached && Date.now() - cached.at < 10000) {
+        rows = cached.rows;
+      } else {
+        const payload = await magicEdenGet('/tokens/' + encodeURIComponent(cacheKey) + '/activities', { offset: 0, limit: 100 });
+        rows = Array.isArray(payload) ? payload : findListingRows(payload);
+        magicEdenProgramActivityCache.set(cacheKey, { at: Date.now(), rows });
+        while (magicEdenProgramActivityCache.size > 500) {
+          magicEdenProgramActivityCache.delete(magicEdenProgramActivityCache.keys().next().value);
+        }
+      }
+      if (result.slot === undefined || result.slot === null) continue;
+      const m2Participants = result.program === 'M2' && result.marketplaceParticipants?.buyer === transfer.to
+        ? result.marketplaceParticipants : null;
+      const activity = findMatchingMagicEdenSaleActivity(rows, {
+        signature: result.signature, mint: transfer.mint,
+        from: m2Participants?.seller || transfer.from,
+        to: m2Participants?.buyer || transfer.to, slot: result.slot
+      });
+      if (!activity) continue;
+      const verifiedIdentity = result.signature + '|' + transfer.mint;
+      const priorVerifiedSale = magicEdenScanner.salesById.get(verifiedIdentity);
+      if (priorVerifiedSale?.verifiedBy) {
+        result.feedPromotion = 'already_verified';
+        result.promotedSale = {
+          signature: result.signature, mint: transfer.mint,
+          seller: priorVerifiedSale.seller || activity.seller || transfer.from,
+          buyer: priorVerifiedSale.buyer || activity.buyer || transfer.to,
+          collectionSymbol: priorVerifiedSale.collectionSymbol || activity.collectionSymbol || null,
+          price: priorVerifiedSale.price ?? Number(activity.price), currency: 'SOL', slot: result.slot
+        };
+        return result.promotedSale;
+      }
+
+      // Token name/image are optional enrichment. A metadata endpoint failure
+      // must not suppress a sale already verified by exact activity + chain data.
+      let token = {};
+      try {
+        const tokenPayload = await magicEdenGet('/tokens/' + encodeURIComponent(cacheKey));
+        token = tokenPayload?.token || tokenPayload?.nft || tokenPayload?.item || tokenPayload || {};
+      } catch (metadataError) {
+        console.warn('Magic Eden token metadata unavailable for verified sale:', cacheKey, metadataError.message);
+      }
+      const collectionSymbol = String(activity.collectionSymbol || activity.collection_symbol || token.collectionSymbol || '');
+      const collectionDetails = collectionSymbol ? await getMagicEdenCollectionDetails(collectionSymbol) : null;
+      const collection = {
+        symbol: collectionSymbol,
+        name: collectionDetails?.name || collectionSymbol || 'Unknown Collection',
+        image: collectionDetails?.image || null,
+        collectionAddress: collectionDetails?.collectionAddress || null,
+        floorPrice: collectionDetails?.floorPrice ?? null,
+        listedCount: collectionDetails?.listedCount ?? null,
+        verified: Boolean(collectionDetails?.verified)
+      };
+      recordMagicEdenActivitySale({
+        ...activity,
+        type: activity.type || 'buyNow',
+        tokenMint: transfer.mint,
+        token: {
+          ...token,
+          mint: transfer.mint,
+          name: token.name || token.title || activity.name || activity.tokenName || null
+        },
+        priceCurrency: activity.priceCurrency || activity.currency || 'SOL',
+        verifiedBy: 'finalized-onchain-transfer+magiceden-exact-activity'
+      }, collection);
+      saveMagicEdenScannerState();
+      const promoted = {
+        signature: result.signature, mint: transfer.mint,
+        seller: activity.seller || transfer.from, buyer: transfer.to,
+        collectionSymbol, price: Number(activity.price),
+        currency: 'SOL', slot: result.slot
+      };
+      magicEdenProgramMonitor.promotedSales++;
+      result.feedPromotion = 'verified_magiceden_activity';
+      result.promotedSale = promoted;
+      return promoted;
+    } catch (error) {
+      magicEdenProgramMonitor.enrichmentErrors++;
+      magicEdenProgramMonitor.lastError = 'Magic Eden activity enrichment: ' + error.message;
+      console.warn('Magic Eden on-chain sale enrichment failed:', error.status || 'network', error.message);
+    }
+  }
+  result.feedPromotion = 'not_promoted_no_exact_magiceden_match';
+  return null;
 }
 
 const magicEdenCollectionScanAt = new Map();
@@ -1401,7 +1505,7 @@ async function getMagicEdenSalesSnapshot() {
     .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
   return {
     sales, collections, errors: [...magicEdenScanner.errors],
-    discoverySource: process.env.BITQUERY_SALES_ENABLED === 'true' ? 'Magic Eden collection activity + optional Bitquery global Magic Eden trades' : 'Magic Eden collection activity only (Bitquery disabled by default)',
+    discoverySource: process.env.BITQUERY_SALES_ENABLED === 'true' ? 'Magic Eden collection activity + exact-match M2/MMM on-chain sales + optional Bitquery trades' : 'Magic Eden collection activity + exact-match M2/MMM on-chain sales (Bitquery disabled by default)',
     bitquerySalesRows: bitquerySales.length,
     bitqueryError,
     directoryPages: magicEdenScanner.directoryPages,
@@ -1453,7 +1557,7 @@ async function getGlobalNftSales(minutes) {
     await Promise.all(lookupCandidates.slice(0,16).map(async g => { g.collectionMeta = await lookupCollectionFromMint(g.sampleMint); }));
     for (const g of lookupCandidates.slice(16)) lookupCollectionFromMint(g.sampleMint).catch(() => null);
     const groupedSales = [...groups.values()].sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol);
-    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity only', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
+    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity + exact-signature M2/MMM token-activity matches', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
     salesCache.set(minutes,{at:Date.now(),data});
     return data;
   })();
@@ -1584,18 +1688,19 @@ app.get('/api/market/collections', async (req, res) => {
     const magicEdenGroups = salesData.groups.filter(g => Boolean(g.collectionMeta?.collectionSymbol)).length;
     const unresolvedGroups = salesData.groups.filter(g => !(g.collectionMeta?.collectionAddress || g.collectionAddress || g.collectionMeta?.collectionSymbol))
       .slice(0,8).map(g => ({ nftSymbol:g.symbol, sampleMint:g.sampleMint, salesCount:g.salesCount }));
-    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden public API only', sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activityPagesFetched:salesData.sourceDiagnostics?.activityPagesFetched || 0, activityPagesTruncated:salesData.sourceDiagnostics?.activityPagesTruncated || 0, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, decodedSales:salesData.sales.length,
+    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden public API only', sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activityPagesFetched:salesData.sourceDiagnostics?.activityPagesFetched || 0, activityPagesTruncated:salesData.sourceDiagnostics?.activityPagesTruncated || 0, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, onchainVerifiedSales:magicEdenProgramMonitor.promotedSales, decodedSales:salesData.sales.length,
       groupedSaleIdentities:salesData.groups.length, groupsResolvedToCollections:resolvedGroups, groupsResolvedToMagicEden:magicEdenGroups,
       groupsNotMatchedToCollections:Math.max(0,salesData.groups.length-resolvedGroups), unresolvedSamples:unresolvedGroups,
       note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. This endpoint contains Magic Eden sales only; Tensor sales are available from the separate Tensor Sales endpoint.') };
     res.json({ success:true, minutes, collections, activeCollections:collections.length, directoryCount:collections.length,
       directoryPages:1, directoryHasMore:false, sales:salesData.sales, salesDiagnostics, providerErrors:{},
-      sources:{ sales:'Magic Eden collection activity only', tensorSales:'Separate Tensor Marketplace + AMM live WebSocket observer via public Solana RPC', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
+      sources:{ sales:'Magic Eden collection activity + exact-signature M2/MMM on-chain matches', tensorSales:'Separate Tensor Marketplace + AMM live WebSocket observer via public Solana RPC', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
       limitations:[
         'Collection cards are grouped by Magic Eden collection symbol or on-chain collection address, never by an individual NFT name.',
         'Magic Eden public read endpoints are rate-limited; collection metadata is cached.',
         'Unresolved assets remain in recent sales and diagnostics but are not shown as collections.',
-        'Magic Eden collection activity is limited to the current directory scan and 100 activity rows per collection request.',
+        'Magic Eden collection activity is limited to the rotating directory scan and 100 activity rows per collection request.',
+         'M2/MMM on-chain supplement currently samples up to 5 recent signatures per program every 2 minutes and processes that batch in the same cycle; it is not a complete global chain index.',
       ] });
   } catch (error) {
     console.error('NFT marketplace feed failed:', error.status || 'network', error.message);
@@ -1912,12 +2017,12 @@ async function loadData(path,label){
 
 const magicEdenProgramMonitor = {
   enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
-  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
+  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0, promotedSales: 0, enrichmentErrors: 0,
   queues: { M2: [], MMM: [] }, seen: new Set(), recent: []
 };
 const PROGRAM_SCAN_INTERVAL_MS = 120000;
 const PROGRAM_SIGNATURE_LIMIT = 5;
-const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 2;
+const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = PROGRAM_SIGNATURE_LIMIT;
 
 function waitForProgramScan(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -1974,6 +2079,9 @@ async function runMagicEdenProgramMonitor() {
           if (!result.blockTime) result.blockTime = queued.blockTime;
           result.program = label;
           result.checkedAt = new Date().toISOString();
+          if (['sale_candidate_unverified', 'purchase_transfer_candidate_unverified'].includes(result.classification)) {
+            await promoteVerifiedMagicEdenProgramSale(result);
+          }
           magicEdenProgramMonitor.recent.unshift(result);
           magicEdenProgramMonitor.fetchedTransactions++;
         } catch (error) {
@@ -2003,7 +2111,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
     success: true,
     enabled: magicEdenProgramMonitor.enabled,
     provider: 'Tatum Solana Mainnet RPC',
-    mode: 'diagnostic-only; never writes into the sales feed',
+    mode: 'read-only on-chain discovery; only exact Magic Eden token-activity matches are added to the Magic Eden sales feed',
     programs: MAGIC_EDEN_PROGRAMS,
     intervalMs: PROGRAM_SCAN_INTERVAL_MS,
     signatureLimitPerProgram: PROGRAM_SIGNATURE_LIMIT,
@@ -2015,6 +2123,8 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       scannedSignatures: magicEdenProgramMonitor.scannedSignatures,
       fetchedTransactions: magicEdenProgramMonitor.fetchedTransactions,
       failedTransactions: magicEdenProgramMonitor.failedTransactions,
+      promotedSales: magicEdenProgramMonitor.promotedSales,
+      enrichmentErrors: magicEdenProgramMonitor.enrichmentErrors,
       queued: Object.fromEntries(Object.entries(magicEdenProgramMonitor.queues).map(([key, value]) => [key, value.length])),
       droppedQueueItems: magicEdenProgramMonitor.droppedQueueItems
     },
@@ -2023,18 +2133,18 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       out[item.classification] = (out[item.classification] || 0) + 1;
       return out;
     }, {}),
-    note: 'sale_candidate_unverified means a successful M2/MMM invocation, an NFT owner change and payment-like balance movement were observed. It is not promoted to a sale until the instruction/event and buyer/seller payment are independently decoded.'
+    note: 'A sale is added to the feed only when a successful M2/MMM transaction has an observed NFT owner transfer and Magic Eden token activity returns the exact same signature, mint, buyer, seller, sale type and positive SOL price. Unmatched candidates remain diagnostic-only.'
   });
 });
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   if (magicEdenProgramMonitor.enabled) {
-    console.log('Tatum M2/MMM diagnostic monitor enabled (read-only; no sales feed injection).');
+    console.log('Tatum M2/MMM monitor enabled (feed promotion requires exact Magic Eden token-activity match).');
     setTimeout(runMagicEdenProgramMonitor, 8000).unref?.();
   } else {
     console.log('Tatum M2/MMM diagnostic monitor disabled: TATUM_MAINNET_API_KEY missing.');
   }
-  console.log('Sales feed: Magic Eden public collection activity scanner (up to 1,000 rows per collection request).');
+  console.log('Sales feed: Magic Eden collection activity plus M2/MMM on-chain sales only after exact token-activity signature match.');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
 });

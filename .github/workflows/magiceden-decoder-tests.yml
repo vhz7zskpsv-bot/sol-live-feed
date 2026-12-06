@@ -1,0 +1,24 @@
+name: Magic Eden decoder tests
+
+on:
+  pull_request:
+    paths:
+      - "magiceden-program-monitor.js"
+      - "scripts/magiceden-program-monitor-test.js"
+      - "magiceden-activity-pages.js"
+      - "scripts/magiceden-activity-test.js"
+      - "package.json"
+      - ".github/workflows/magiceden-decoder-tests.yml"
+  push:
+    branches:
+      - "feat/decode-m2-mmm-sale-instructions"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm test
