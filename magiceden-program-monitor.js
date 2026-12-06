@@ -62,8 +62,19 @@ function inspectProgramTransaction(transaction, programId, signature) {
   }
 
   const fungibleChanges = new Set();
-  for (const balance of [...pre, ...post]) {
-    if (Number(balance.uiTokenAmount?.decimals) > 0 && balance.mint) fungibleChanges.add(balance.mint);
+  const fungibleBefore = new Map();
+  const fungibleAfter = new Map();
+  const addFungible = (target, balance) => {
+    if (!(Number(balance.uiTokenAmount?.decimals) > 0) || !balance.mint) return;
+    const ownerKey = balance.mint + '|' + String(balance.owner || '');
+    target.set(ownerKey, (target.get(ownerKey) || 0n) + BigInt(balance.uiTokenAmount?.amount || 0));
+  };
+  for (const balance of pre) addFungible(fungibleBefore, balance);
+  for (const balance of post) addFungible(fungibleAfter, balance);
+  for (const key of new Set([...fungibleBefore.keys(), ...fungibleAfter.keys()])) {
+    if ((fungibleBefore.get(key) || 0n) !== (fungibleAfter.get(key) || 0n)) {
+      fungibleChanges.add(key.split('|')[0]);
+    }
   }
   const preLamports = Array.isArray(meta.preBalances) ? meta.preBalances : [];
   const postLamports = Array.isArray(meta.postBalances) ? meta.postBalances : [];
