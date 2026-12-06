@@ -43,4 +43,12 @@ async function fetchRecentActivityPages(fetchPage, options = {}) {
   return { pages, rowsFetched, truncated, nextOffset: finished ? 0 : offset };
 }
 
-module.exports = { activityTimestamp, fetchRecentActivityPages };
+function getMagicEdenActivityScanPlan(mode, savedOffset = 0) {
+  const hot = mode === 'hot';
+  return {
+    offset: hot ? 0 : Math.max(0, Number(savedOffset) || 0),
+    persistOffset: !hot
+  };
+}
+
+module.exports = { activityTimestamp, fetchRecentActivityPages, getMagicEdenActivityScanPlan };
