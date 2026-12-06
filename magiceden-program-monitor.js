@@ -167,6 +167,25 @@ function findNftOwnershipChanges(pre, post) {
   return transfers;
 }
 
+function findMatchingMagicEdenSaleActivity(rows, expected) {
+  if (!Array.isArray(rows) || !expected?.signature || !expected?.mint ||
+      !expected?.from || !expected?.to) return null;
+  const saleTypes = new Set(['buynow', 'acceptbid', 'buy', 'sale', 'auctionbuy', 'sold', 'purchase', 'purchasesale']);
+  return rows.find(row => {
+    if (!row || typeof row !== 'object') return false;
+    const signature = String(row.signature || row.txSignature || row.tx_signature || row.transaction_id || row.txid || '');
+    const mint = String(row.tokenMint || row.token_mint || row.mint || row.mintAddress || '');
+    const type = String(row.type || row.activityType || row.activity_type || '').toLowerCase().replace(/[^a-z]/g, '');
+    const buyer = String(row.buyer || row.to || row.newOwner || '');
+    const seller = String(row.seller || row.from || row.owner || '');
+    const price = Number(row.priceSol ?? row.price_sol ?? row.price ?? row.amount ?? NaN);
+    const solInfo = row.priceInfo?.solPrice || row.price_info?.solPrice || null;
+    return signature === expected.signature && mint === expected.mint &&
+      saleTypes.has(type) && buyer === expected.to && seller === expected.from &&
+      Number.isFinite(price) && price > 0 && Boolean(solInfo);
+  }) || null;
+}
+
 function inspectProgramTransaction(transaction, programId, signature) {
   if (!transaction) return { signature, programId, classification: 'transaction_unavailable' };
   const meta = transaction.meta || {};
@@ -235,5 +254,5 @@ function inspectProgramTransaction(transaction, programId, signature) {
 
 module.exports = {
   PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS,
-  MPL_CORE_PROGRAM_ID, anchorDiscriminator, inspectProgramTransaction
+  MPL_CORE_PROGRAM_ID, anchorDiscriminator, findMatchingMagicEdenSaleActivity, inspectProgramTransaction
 };
