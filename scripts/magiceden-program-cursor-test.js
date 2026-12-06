@@ -37,6 +37,8 @@ assert.equal(state.scanComplete, false);
 assert.equal(cursor !== state.cursor, true);
 
 const emptyState = createProgramCursorState();
+bootstrapProgramCursor(emptyState, []);
+assert.equal(emptyState.bootstrapped, false, 'empty program must retry bootstrap, not crawl all historical signatures');
 bootstrapProgramCursor(emptyState, [{ signature: 'start' }]);
 assert.equal(appendProgramSignaturePage(emptyState, [], 'program').scanComplete, false);
 assert.equal(commitProgramCursor(emptyState), false);
