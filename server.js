@@ -1417,95 +1417,36 @@ async function getMagicEdenSalesSnapshot() {
 }
 
 async function getGlobalNftSales(minutes) {
+  // Magic Eden is the only source in this pipeline. Tensor has its own endpoint
+  // and never participates in this cache, grouping, collection directory, or deduplication path.
   const old = salesCache.get(minutes);
   if (old && Date.now() - old.at < 5000) return old.data;
   if (salesPending.has(minutes)) return salesPending.get(minutes);
-
   const pending = (async () => {
     const snapshotData = await getMagicEdenSalesSnapshot(minutes);
-    const tensorSales = tensorRadar.getSalesSnapshot(minutes);
     const cutoff = Date.now() - minutes * 60000;
-    const recent = [...snapshotData.sales, ...tensorSales]
-      .filter(sale => !sale.time || new Date(sale.time).getTime() >= cutoff);
-    // A single on-chain transaction can be indexed by both marketplaces.
-    // Deduplicate by transaction signature + NFT mint, preferring Tensor's
-    // decoded source label while retaining any richer Magic Eden metadata.
-    const uniqueSales = new Map();
-    for (const sale of recent) {
-      const identity = sale.signature && sale.mint
-        ? sale.signature + '|' + sale.mint
-        : [sale.mint || '', sale.time || '', sale.price ?? '', sale.priceCurrency || ''].join('|');
-      const prior = uniqueSales.get(identity);
-      if (!prior) { uniqueSales.set(identity, sale); continue; }
-      if (sale.source === 'Tensor' && prior.source !== 'Tensor') {
-        uniqueSales.set(identity, {
-          ...prior, ...sale,
-          name: prior.name || sale.name,
-          symbol: prior.symbol || sale.symbol,
-          collectionSymbol: prior.collectionSymbol || sale.collectionSymbol,
-          collectionAddress: prior.collectionAddress || sale.collectionAddress,
-          collectionMeta: prior.collectionMeta || sale.collectionMeta
-        });
-      } else if (prior.source === 'Tensor') {
-        uniqueSales.set(identity, {
-          ...sale, ...prior,
-          name: prior.name || sale.name,
-          symbol: prior.symbol || sale.symbol,
-          collectionSymbol: prior.collectionSymbol || sale.collectionSymbol,
-          collectionAddress: prior.collectionAddress || sale.collectionAddress,
-          collectionMeta: sale.collectionMeta || prior.collectionMeta
-        });
-      }
-    }
-    const sales = [...uniqueSales.values()]
+    const sales = snapshotData.sales.filter(sale => !sale.time || new Date(sale.time).getTime() >= cutoff)
       .sort((a,b) => new Date(b.time).getTime() - new Date(a.time).getTime());
     const groups = new Map();
     for (const sale of sales) {
-      const saleCollectionAddress = sale.collectionAddress || sale.collectionMeta?.collectionAddress || null;
-      const key = saleCollectionAddress ? 'collection:' + String(saleCollectionAddress).toLowerCase() : (sale.collectionSymbol ? 'symbol:' + String(sale.collectionSymbol).toLowerCase() : (sale.mint ? 'mint:' + sale.mint : 'ticker:' + sale.symbol));
-      const g = groups.get(key) || { key, collectionAddress: saleCollectionAddress, sampleMint: sale.mint,
-        symbol: sale.symbol, name: sale.name, salesCount: 0, volumeSol: 0,
-        lastSale: sale.time, marketplace: sale.marketplace, marketplaces: new Set(), collectionMeta: sale.collectionMeta || null };
-      if (sale.marketplace) g.marketplaces.add(sale.marketplace);
+      const address = sale.collectionAddress || sale.collectionMeta?.collectionAddress || null;
+      const key = address ? 'collection:' + String(address).toLowerCase() : (sale.collectionSymbol ? 'symbol:' + String(sale.collectionSymbol).toLowerCase() : (sale.mint ? 'mint:' + sale.mint : 'ticker:' + sale.symbol));
+      const g = groups.get(key) || { key, collectionAddress:address, sampleMint:sale.mint, symbol:sale.symbol, name:sale.name, salesCount:0, volumeSol:0, lastSale:sale.time, marketplace:'Magic Eden', collectionMeta:sale.collectionMeta || null };
       g.salesCount++;
       if ((['SOL','WSOL'].includes(String(sale.priceCurrency || '').toUpperCase()) || sale.priceCurrencyMint === 'So11111111111111111111111111111111111111112') && Number.isFinite(Number(sale.price))) g.volumeSol += Number(sale.price);
       if (sale.time && (!g.lastSale || new Date(sale.time) > new Date(g.lastSale))) g.lastSale = sale.time;
-      groups.set(key, g);
+      groups.set(key,g);
     }
-    const lookupCandidates = [...groups.values()]
-      .filter(g => g.sampleMint && !g.collectionMeta)
-      .sort((a, b) => b.salesCount - a.salesCount)
-      .slice(0, 50);
-
-    // Resolve the highest-volume groups before responding; finish the rest in the
-    // background so the HTTP request stays short. Per-mint single-flight + cache
-    // prevents duplicate lookups when windows are switched or requests overlap.
-    await Promise.all(lookupCandidates.slice(0, 16).map(async g => {
-      g.collectionMeta = await lookupCollectionFromMint(g.sampleMint);
-    }));
-    for (const g of lookupCandidates.slice(16)) {
-      lookupCollectionFromMint(g.sampleMint).catch(() => null);
-    }
-
-    const groupedSales = [...groups.values()].map(g => ({
-      ...g, marketplaces:[...g.marketplaces], marketplace:[...g.marketplaces].join(' + ') || g.marketplace || 'Magic Eden'
-    })).sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol);
-    const data = { sales, groups:groupedSales, sourceDiagnostics:{
-      source:'Magic Eden + Tensor live completed trades', tensorSalesRows:tensorSales.length,
-      tensorStatus:tensorRadar.getSnapshot(minutes).status,
-      sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0,
-      directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0,
-      discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange,
-      rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {},
-      recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0,
-      scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || []
-    } };
-    salesCache.set(minutes, { at: Date.now(), data });
+    const lookupCandidates = [...groups.values()].filter(g => g.sampleMint && !g.collectionMeta).sort((a,b) => b.salesCount-a.salesCount).slice(0,50);
+    await Promise.all(lookupCandidates.slice(0,16).map(async g => { g.collectionMeta = await lookupCollectionFromMint(g.sampleMint); }));
+    for (const g of lookupCandidates.slice(16)) lookupCollectionFromMint(g.sampleMint).catch(() => null);
+    const groupedSales = [...groups.values()].sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol);
+    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity only', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
+    salesCache.set(minutes,{at:Date.now(),data});
     return data;
   })();
-  salesPending.set(minutes, pending);
-  try { return await pending; }
-  finally { salesPending.delete(minutes); }
+  salesPending.set(minutes,pending);
+  try { return await pending; } finally { salesPending.delete(minutes); }
 }
 // Tensor trade radar is isolated from the Magic Eden sales scanner. It only
 // observes completed, successful Tensor transactions; it never submits orders.
@@ -1515,6 +1456,14 @@ app.get('/api/market/tensor-radar', (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json(tensorRadar.getSnapshot(minutes));
 });
+app.get('/api/market/tensor-sales', (req, res) => {
+  const minutes = [5,10,15,60,360,1440].includes(Number(req.query.minutes)) ? Number(req.query.minutes) : 15;
+  res.set('Cache-Control','no-store');
+  const snapshot = tensorRadar.getSnapshot(minutes);
+  const sales = tensorRadar.getSalesSnapshot(minutes);
+  res.json({ success:true, source:'Tensor Marketplace + AMM only', minutes, sales, status:snapshot.status, diagnostics:{ liveObservedRows:sales.length, note:'Independent in-memory Tensor observer; no Magic Eden data is merged. History begins when this service process starts.' } });
+});
+
 
 function proxyApiSh(path, allowedParams) {
   return async (req, res) => {
@@ -1623,10 +1572,10 @@ app.get('/api/market/collections', async (req, res) => {
     const magicEdenGroups = salesData.groups.filter(g => Boolean(g.collectionMeta?.collectionSymbol)).length;
     const unresolvedGroups = salesData.groups.filter(g => !(g.collectionMeta?.collectionAddress || g.collectionAddress || g.collectionMeta?.collectionSymbol))
       .slice(0,8).map(g => ({ nftSymbol:g.symbol, sampleMint:g.sampleMint, salesCount:g.salesCount }));
-    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden + Tensor', tensorSalesRows:salesData.sourceDiagnostics?.tensorSalesRows || 0, tensorStatus:salesData.sourceDiagnostics?.tensorStatus || null, sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activityPagesFetched:salesData.sourceDiagnostics?.activityPagesFetched || 0, activityPagesTruncated:salesData.sourceDiagnostics?.activityPagesTruncated || 0, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, decodedSales:salesData.sales.length,
+    const salesDiagnostics = { requestedWindowMinutes:minutes, source:'Magic Eden public API only', sampledCollections:salesData.sourceDiagnostics?.sampledCollections || 0, directoryPages:salesData.sourceDiagnostics?.directoryPages || 0, directoryCollectionsAvailable:salesData.sourceDiagnostics?.directoryCollectionsAvailable || 0, scanProgress:salesData.sourceDiagnostics?.scanProgress || null, missingTimestampSales:salesData.sourceDiagnostics?.missingTimestampSales || 0, sourceTimeRange:salesData.sourceDiagnostics?.timeRange || null, discoverySource:salesData.sourceDiagnostics?.discoverySource || null, sourceErrors:salesData.sourceDiagnostics?.errors || [], rawActivityRows:salesData.sourceDiagnostics?.rawActivityRows || 0, activityTypeCounts:salesData.sourceDiagnostics?.activityTypeCounts || {}, activityPagesFetched:salesData.sourceDiagnostics?.activityPagesFetched || 0, activityPagesTruncated:salesData.sourceDiagnostics?.activityPagesTruncated || 0, activitySamples:salesData.sourceDiagnostics?.activitySamples || [], recognizedSaleRows:salesData.sourceDiagnostics?.recognizedSaleRows || 0, decodedSales:salesData.sales.length,
       groupedSaleIdentities:salesData.groups.length, groupsResolvedToCollections:resolvedGroups, groupsResolvedToMagicEden:magicEdenGroups,
       groupsNotMatchedToCollections:Math.max(0,salesData.groups.length-resolvedGroups), unresolvedSamples:unresolvedGroups,
-      note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. Tensor completed trades are added from the live public-RPC observer; its in-memory history starts when this service process starts.') };
+      note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. This endpoint contains Magic Eden sales only; Tensor sales are available from the separate Tensor Sales endpoint.') };
     res.json({ success:true, minutes, collections, activeCollections:collections.length, directoryCount:collections.length,
       directoryPages:1, directoryHasMore:false, sales:salesData.sales, salesDiagnostics, providerErrors:{},
       sources:{ sales:'Magic Eden collection activity + Bitquery, alongside Tensor Marketplace and AMM live WebSocket trades (public Solana RPC)', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
@@ -1635,8 +1584,7 @@ app.get('/api/market/collections', async (req, res) => {
         'Magic Eden public read endpoints are rate-limited; collection metadata is cached.',
         'Unresolved assets remain in recent sales and diagnostics but are not shown as collections.',
         'Magic Eden collection activity is limited to the current directory scan and 100 activity rows per collection request.',
-        'Tensor rows are completed trades observed live after this service starts; there is no historical backfill. Public Solana RPC/WebSocket rate limits or missed notifications can reduce coverage.',
-        'Rows seen by both sources are deduplicated by transaction signature and NFT mint.'
+        
       ] });
   } catch (error) {
     console.error('NFT marketplace feed failed:', error.status || 'network', error.message);
