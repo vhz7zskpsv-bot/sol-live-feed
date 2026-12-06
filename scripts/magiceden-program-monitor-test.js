@@ -70,9 +70,21 @@ const coreResult = inspectProgramTransaction(coreSale, PROGRAMS.MMM, 'sig-core')
 assert.equal(coreResult.classification, 'sale_candidate_unverified');
 assert.equal(coreResult.nftTransfers.some(item => item.standard === 'metaplex-core' && item.mint === 'coreAsset' && item.to === 'buyer'), true);
 
+const parsedCoreSale = tx({ program: 'MMM' });
+parsedCoreSale.meta.innerInstructions = [{
+  index: 0,
+  instructions: [{
+    programId: 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d',
+    parsed: { type: 'transferV1', info: { asset: 'parsedCoreAsset', authority: 'seller', newOwner: 'buyer' } }
+  }]
+}];
+const parsedCoreResult = inspectProgramTransaction(parsedCoreSale, PROGRAMS.MMM, 'sig-core-parsed');
+assert.equal(parsedCoreResult.nftTransfers.some(item => item.standard === 'metaplex-core' && item.mint === 'parsedCoreAsset' && item.from === 'seller' && item.to === 'buyer'), true);
+
 assert.equal(inspectProgramTransaction(tx({ payment: false }), PROGRAMS.M2, 'sig3').classification, 'sale_instruction_and_nft_transfer_payment_unverified');
 assert.equal(inspectProgramTransaction(tx({ ownerChanged: false }), PROGRAMS.M2, 'sig4').classification, 'sale_instruction_without_observed_nft_transfer');
 assert.equal(inspectProgramTransaction(tx({ action: 'sell' }), PROGRAMS.M2, 'sig5').classification, 'known_non_sale_instruction');
+assert.equal(inspectProgramTransaction(tx({ action: 'coreSell' }), PROGRAMS.M2, 'sig-core-list').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ action: 'cancelSell' }), PROGRAMS.M2, 'sig6').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ program: 'MMM', action: 'solDepositBuy' }), PROGRAMS.MMM, 'sig7').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ failed: true }), PROGRAMS.M2, 'sig8').classification, 'failed_transaction');
