@@ -10,8 +10,8 @@ function tx({ program = PROGRAMS.M2, ownerChanged = true, payment = true, failed
     meta: {
       err: failed ? { InstructionError: [0, 'Custom'] } : null,
       fee: 5000,
-      preBalances: [5000000000, 1000000000, 1, 1],
-      postBalances: [4900000000, 1100000000, 1, 1],
+      preBalances: payment ? [5000000000, 1000000000, 1, 1] : [5000000000, 1000000000, 1, 1],
+      postBalances: payment ? [4900000000, 1100000000, 1, 1] : [4999995000, 1000000000, 1, 1],
       preTokenBalances: [{ mint: 'nftMint', owner: 'seller', uiTokenAmount: { decimals: 0, amount: '1' } }],
       postTokenBalances: [
         { mint: 'nftMint', owner: ownerChanged ? 'buyer' : 'seller', uiTokenAmount: { decimals: 0, amount: '1' } },
