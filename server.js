@@ -311,9 +311,12 @@ async function solanaPublicRpcRequest(method, params) {
     } catch (error) {
       primaryError = error;
       const rateLimited = error.status === 429 || /too many requests|rate.?limit/i.test(error.message || '');
-      if (!rateLimited || attempt === 3) break;
-      const backoff = 1500 * (2 ** attempt);
-      console.warn('Solana public RPC rate limited; retrying before Tatum fallback', { method, backoffMs: backoff });
+      // A 429 means this shared public endpoint is throttling us. Do not spend
+      // another 10+ seconds retrying the same endpoint for every transaction;
+      // switch to the configured Tatum Mainnet RPC immediately.
+      if (rateLimited || attempt === 3) break;
+      const backoff = 1000 * (2 ** attempt);
+      console.warn('Solana public RPC request failed; retrying before Tatum fallback', { method, status: error.status || 'network', backoffMs: backoff });
       await new Promise(resolve => setTimeout(resolve, backoff));
     }
   }
@@ -329,9 +332,11 @@ async function solanaPublicRpcRequest(method, params) {
     console.warn('Solana public RPC failed; trying Tatum Mainnet RPC fallback', {
       method, primaryStatus: primaryError?.status || 'network'
     });
-    return await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
+    const result = await postSolanaRpc(TATUM_SOLANA_MAINNET_RPC_URL, method, params, {
       'x-api-key': TATUM_MAINNET_API_KEY
     });
+    console.info('Tatum Mainnet RPC fallback succeeded', { method });
+    return result;
   } catch (fallbackError) {
     console.error('Tatum Mainnet RPC fallback failed', {
       method, status: fallbackError.status || 'network', message: fallbackError.message
