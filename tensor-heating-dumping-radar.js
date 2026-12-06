@@ -109,13 +109,67 @@ function decodeTrade(tx,signature,slot){
  return {id:signature,signature,slot,time:tx.blockTime?new Date(tx.blockTime*1000).toISOString():new Date().toISOString(),
   ...trade,name:null,symbol:null,collectionSymbol:null,collectionName:null,source:'Tensor'};
 }
+const metadataCache = new Map();
+const metadataPending = new Map();
+const METADATA_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function unwrapToken(payload){
+ if(!payload||typeof payload!=='object')return {};
+ return payload.token||payload.nft||payload.item||payload.asset||payload.data||payload;
+}
+function normalizeMetadata(payload,mint){
+ const t=unwrapToken(payload),metadata=t.metadata||t.content?.metadata||t.content?.json?.metadata||{};
+ const collection=t.collection||t.onChainCollection||t.collectionData||{};
+ const rawName=t.name||t.title||metadata.name||t.content?.name||null;
+ const name=rawName&&String(rawName).trim()&&String(rawName).trim()!==mint?String(rawName).trim():null;
+ const rawSymbol=t.symbol||metadata.symbol||t.content?.symbol||null;
+ const symbol=rawSymbol&&String(rawSymbol).trim()!==mint?String(rawSymbol).trim():null;
+ const image=t.image||t.imageUrl||t.content?.links?.image||t.content?.files?.find?.(x=>/image/i.test(x.mime||''))?.uri||null;
+ return {name,symbol,image,
+  collectionSymbol:t.collectionSymbol||t.collection_symbol||collection.symbol||collection.slug||null,
+  collectionName:t.collectionName||t.collection_name||collection.name||collection.title||null};
+}
+async function fetchDasMetadata(mint){
+ if(!process.env.QUICKNODE_RPC_URL)return null;
+ const response=await fetch(process.env.QUICKNODE_RPC_URL,{method:'POST',
+  headers:{'content-type':'application/json','accept':'application/json'},
+  body:JSON.stringify({jsonrpc:'2.0',id:'tensor-nft-metadata',method:'getAsset',params:{id:mint,options:{showCollectionMetadata:true}}}),
+  signal:AbortSignal.timeout(7000)});
+ if(!response.ok)return null;
+ const payload=await response.json();if(payload.error||!payload.result)return null;
+ const asset=payload.result,metadata=asset.content?.metadata||{};
+ const grouping=(asset.grouping||[]).find(x=>x.group_key==='collection');
+ const collection=grouping?.collection_metadata||{};
+ const files=asset.content?.files||[];
+ return {name:metadata.name||asset.content?.name||null,symbol:metadata.symbol||asset.content?.symbol||null,
+  image:files.find(x=>/image/i.test(x.mime||''))?.uri||asset.content?.links?.image||null,
+  collectionSymbol:null,collectionName:collection.name||grouping?.name||null};
+}
 async function enrichCollection(row){
- try{
-  const r=await fetch('https://api-mainnet.magiceden.dev/v2/tokens/'+encodeURIComponent(row.mint),{headers:{accept:'application/json'},signal:AbortSignal.timeout(6000)});
-  if(!r.ok)return row;const t=await r.json();const c=t.collection||t.onChainCollection||{};
-  row.name=t.name||t.title||row.name||null;row.symbol=t.symbol||null;
-  row.collectionSymbol=t.collectionSymbol||c.symbol||c.slug||null;row.collectionName=t.collectionName||c.name||null;
- }catch{}return row;
+ if(!row?.mint)return row;
+ const cached=metadataCache.get(row.mint);
+ if(cached&&Date.now()-cached.at<METADATA_CACHE_TTL_MS)return Object.assign(row,cached.data);
+ if(metadataPending.has(row.mint))return Object.assign(row,await metadataPending.get(row.mint));
+ const pending=(async()=>{
+  let data={name:null,symbol:null,image:null,collectionSymbol:null,collectionName:null};
+  try{
+   const r=await fetch('https://api-mainnet.magiceden.dev/v2/tokens/'+encodeURIComponent(row.mint),
+    {headers:{accept:'application/json'},signal:AbortSignal.timeout(6000)});
+   if(r.ok)data=normalizeMetadata(await r.json(),row.mint);
+  }catch{}
+  if(!data.name||!data.collectionName){
+   try{
+    const das=await fetchDasMetadata(row.mint);
+    if(das)data={...data,name:data.name||das.name,symbol:data.symbol||das.symbol,image:data.image||das.image,
+     collectionName:data.collectionName||das.collectionName};
+   }catch{}
+  }
+  metadataCache.set(row.mint,{at:Date.now(),data});
+  while(metadataCache.size>2000)metadataCache.delete(metadataCache.keys().next().value);
+  return data;
+ })();
+ metadataPending.set(row.mint,pending);
+ try{return Object.assign(row,await pending);}finally{metadataPending.delete(row.mint);}
 }
 async function processNotification(value,slot){
  if(!value?.signature||value.err||seen.has(value.signature))return;
@@ -156,7 +210,7 @@ function getSalesSnapshot(minutes=15){
   .sort((a,b)=>Date.parse(b.time)-Date.parse(a.time))
   .map(x=>({
    id:x.id,signature:x.signature,mint:x.mint,time:x.time,
-   name:x.name||x.collectionName||('NFT '+x.mint.slice(0,6)),
+   name:x.name||x.collectionName||'Unknown NFT',
    symbol:x.symbol||x.collectionSymbol||x.collectionName||null,
    collectionSymbol:x.collectionSymbol||null,collectionName:x.collectionName||null,
    price:Number(x.priceSol),priceCurrency:'SOL',nftAmount:Number(x.quantity||1),
