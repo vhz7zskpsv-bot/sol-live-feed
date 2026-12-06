@@ -1,0 +1,26 @@
+name: Magic Eden mainnet decoder fixture
+
+on:
+  push:
+    branches: [feat/decode-m2-mmm-sale-instructions]
+    paths:
+      - 'magiceden-program-monitor.js'
+      - 'scripts/magiceden-mainnet-fixture-test.js'
+      - '.github/workflows/magiceden-mainnet-fixture.yml'
+  pull_request:
+    paths:
+      - 'magiceden-program-monitor.js'
+      - 'scripts/magiceden-mainnet-fixture-test.js'
+      - '.github/workflows/magiceden-mainnet-fixture.yml'
+
+jobs:
+  mainnet-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Decode a real finalized MMM Core sale from public Solana RPC
+        run: node scripts/magiceden-mainnet-fixture-test.js
