@@ -2050,14 +2050,69 @@ async function loadData(path,label){
 });
 
 
+const PROGRAM_MONITOR_STATE_FILE = process.env.PROGRAM_MONITOR_STATE_FILE || (SALES_STATE_FILE + '.program-monitor.json');
+const PROGRAM_SCAN_INTERVAL_MS = 120000;
+const PROGRAM_SIGNATURE_PAGE_SIZE = 100;
+const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 5;
 const magicEdenProgramMonitor = {
   enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
-  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0, requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0,
-  queues: { M2: [], MMM: [] }, seen: new Set(), recent: []
+  scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
+  requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0, pagesFetched: 0,
+  stateLoaded: false, stateSaveErrors: 0,
+  programs: Object.fromEntries(Object.keys(MAGIC_EDEN_PROGRAMS).map(label => [label, {
+    cursor: null, bootstrapped: false, pageBefore: null, pageNewest: null,
+    scanComplete: false, queue: [], processed: 0
+  }])),
+  recent: []
 };
-const PROGRAM_SCAN_INTERVAL_MS = 120000;
-const PROGRAM_SIGNATURE_LIMIT = 5;
-const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = PROGRAM_SIGNATURE_LIMIT;
+
+function loadMagicEdenProgramMonitorState() {
+  if (magicEdenProgramMonitor.stateLoaded) return;
+  magicEdenProgramMonitor.stateLoaded = true;
+  try {
+    const saved = JSON.parse(fs.readFileSync(PROGRAM_MONITOR_STATE_FILE, 'utf8'));
+    for (const label of Object.keys(MAGIC_EDEN_PROGRAMS)) {
+      const prior = saved.programs?.[label];
+      if (!prior || typeof prior !== 'object') continue;
+      const current = magicEdenProgramMonitor.programs[label];
+      current.cursor = typeof prior.cursor === 'string' ? prior.cursor : null;
+      current.bootstrapped = Boolean(prior.bootstrapped);
+      current.pageBefore = typeof prior.pageBefore === 'string' ? prior.pageBefore : null;
+      current.pageNewest = typeof prior.pageNewest === 'string' ? prior.pageNewest : null;
+      current.scanComplete = Boolean(prior.scanComplete);
+      current.queue = Array.isArray(prior.queue) ? prior.queue.filter(item =>
+        item && typeof item.signature === 'string' && item.signature.length > 20
+      ).slice(0, 20000) : [];
+      current.processed = Number(prior.processed) || 0;
+    }
+    magicEdenProgramMonitor.recent = Array.isArray(saved.recent) ? saved.recent.slice(0, 100) : [];
+    magicEdenProgramMonitor.lastScanAt = saved.lastScanAt || null;
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      magicEdenProgramMonitor.lastError = 'Program monitor state restore: ' + error.message;
+      console.warn('Could not restore Magic Eden program monitor state:', error.message);
+    }
+  }
+}
+
+function saveMagicEdenProgramMonitorState() {
+  try {
+    const state = {
+      savedAt: new Date().toISOString(),
+      lastScanAt: magicEdenProgramMonitor.lastScanAt,
+      programs: magicEdenProgramMonitor.programs,
+      recent: magicEdenProgramMonitor.recent.slice(0, 100)
+    };
+    const temp = PROGRAM_MONITOR_STATE_FILE + '.tmp';
+    fs.mkdirSync(path.dirname(PROGRAM_MONITOR_STATE_FILE), { recursive: true });
+    fs.writeFileSync(temp, JSON.stringify(state));
+    fs.renameSync(temp, PROGRAM_MONITOR_STATE_FILE);
+  } catch (error) {
+    magicEdenProgramMonitor.stateSaveErrors++;
+    magicEdenProgramMonitor.lastError = 'Program monitor state save: ' + error.message;
+    console.warn('Could not persist Magic Eden program monitor state:', error.message);
+  }
+}
 
 function waitForProgramScan(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -2067,30 +2122,65 @@ async function tatumProgramRpc(method, params) {
   return tatumRpc(method, params);
 }
 
+async function scanMagicEdenProgramSignatures(label, programId) {
+  const state = magicEdenProgramMonitor.programs[label];
+  if (!state.bootstrapped) {
+    const latest = await tatumProgramRpc('getSignaturesForAddress', [
+      programId, { limit: 1, commitment: 'confirmed' }
+    ]);
+    state.cursor = Array.isArray(latest) && latest[0]?.signature ? String(latest[0].signature) : null;
+    state.bootstrapped = true;
+    state.pageBefore = null;
+    state.pageNewest = null;
+    state.scanComplete = false;
+    saveMagicEdenProgramMonitorState();
+    return;
+  }
+  if (state.scanComplete) return;
+
+  const options = { limit: PROGRAM_SIGNATURE_PAGE_SIZE, commitment: 'confirmed' };
+  if (state.pageBefore) options.before = state.pageBefore;
+  if (state.cursor) options.until = state.cursor;
+  const page = await tatumProgramRpc('getSignaturesForAddress', [programId, options]);
+  const rows = Array.isArray(page) ? page.filter(item => item?.signature) : [];
+  magicEdenProgramMonitor.pagesFetched++;
+
+  if (!rows.length) {
+    state.scanComplete = true;
+    saveMagicEdenProgramMonitorState();
+    return;
+  }
+  if (!state.pageNewest) state.pageNewest = String(rows[0].signature);
+  const oldestFirst = rows.slice().reverse();
+  const queued = new Set(state.queue.map(item => item.signature));
+  const additions = [];
+  for (const item of oldestFirst) {
+    const signature = String(item.signature);
+    if (queued.has(signature)) continue;
+    queued.add(signature);
+    additions.push({
+      signature, programId, slot: item.slot ?? null, blockTime: item.blockTime ?? null,
+      attempts: 0, queuedAt: new Date().toISOString()
+    });
+    magicEdenProgramMonitor.scannedSignatures++;
+  }
+  // Later pages are older than earlier pages; prepend them to preserve FIFO order.
+  state.queue = additions.concat(state.queue);
+  state.pageBefore = String(rows[rows.length - 1].signature);
+  if (rows.length < PROGRAM_SIGNATURE_PAGE_SIZE || state.pageBefore === state.cursor) {
+    state.scanComplete = true;
+  }
+  saveMagicEdenProgramMonitorState();
+}
+
 async function runMagicEdenProgramMonitor() {
   if (magicEdenProgramMonitor.running || !magicEdenProgramMonitor.enabled) return;
+  loadMagicEdenProgramMonitorState();
   magicEdenProgramMonitor.running = true;
   try {
     for (const [label, programId] of Object.entries(MAGIC_EDEN_PROGRAMS)) {
       try {
-        const signatures = await tatumProgramRpc('getSignaturesForAddress', [
-          programId, { limit: PROGRAM_SIGNATURE_LIMIT, commitment: 'confirmed' }
-        ]);
-        for (const item of Array.isArray(signatures) ? signatures : []) {
-          const signature = String(item?.signature || '');
-          const seenKey = label + '|' + signature;
-          if (!signature || magicEdenProgramMonitor.seen.has(seenKey)) continue;
-          magicEdenProgramMonitor.seen.add(seenKey);
-          magicEdenProgramMonitor.queues[label].push({
-            signature, programId, slot: item.slot ?? null, blockTime: item.blockTime ?? null
-          });
-          magicEdenProgramMonitor.scannedSignatures++;
-        }
-        while (magicEdenProgramMonitor.queues[label].length > 250) {
-          const dropped = magicEdenProgramMonitor.queues[label].shift();
-          if (dropped?.signature) magicEdenProgramMonitor.seen.delete(label + '|' + dropped.signature);
-          magicEdenProgramMonitor.droppedQueueItems++;
-        }
+        await scanMagicEdenProgramSignatures(label, programId);
       } catch (error) {
         magicEdenProgramMonitor.lastError = label + ' signatures: ' + error.message;
         console.warn('Tatum Magic Eden program signature scan failed:', label, error.status || 'network', error.message);
@@ -2098,10 +2188,12 @@ async function runMagicEdenProgramMonitor() {
       await waitForProgramScan(450);
     }
 
-    for (const label of ['M2', 'MMM']) {
+    for (const label of Object.keys(MAGIC_EDEN_PROGRAMS)) {
+      const state = magicEdenProgramMonitor.programs[label];
       for (let count = 0; count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
-        const queued = magicEdenProgramMonitor.queues[label].shift();
+        const queued = state.queue[0];
         if (!queued) break;
+        if (queued.nextAttemptAt && Date.now() < queued.nextAttemptAt) break;
         try {
           const transaction = await tatumProgramRpc('getTransaction', [
             queued.signature,
@@ -2120,37 +2212,34 @@ async function runMagicEdenProgramMonitor() {
           if (['sale_candidate_unverified', 'purchase_transfer_candidate_unverified'].includes(result.classification)) {
             await promoteVerifiedMagicEdenProgramSale(result);
           }
+          state.queue.shift();
+          state.processed++;
           magicEdenProgramMonitor.recent.unshift(result);
           magicEdenProgramMonitor.fetchedTransactions++;
         } catch (error) {
+          queued.attempts = Number(queued.attempts || 0) + 1;
+          queued.nextAttemptAt = Date.now() + Math.min(15 * 60 * 1000, 15000 * Math.pow(2, Math.min(queued.attempts - 1, 6)));
           magicEdenProgramMonitor.failedTransactions++;
+          magicEdenProgramMonitor.requeuedTransactions++;
           magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
-          const attempts = Number(queued.attempts || 0);
-          if (isRetryableRpcError(error) && attempts < 5) {
-            queued.attempts = attempts + 1;
-            magicEdenProgramMonitor.queues[label].push(queued);
-            magicEdenProgramMonitor.requeuedTransactions++;
-            while (magicEdenProgramMonitor.queues[label].length > 250) {
-              const dropped = magicEdenProgramMonitor.queues[label].shift();
-              if (dropped?.signature) magicEdenProgramMonitor.seen.delete(label + '|' + dropped.signature);
-              magicEdenProgramMonitor.droppedQueueItems++;
-            }
-          } else {
-            magicEdenProgramMonitor.seen.delete(label + '|' + queued.signature);
-          }
-          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message,
-            isRetryableRpcError(error) && attempts < 5 ? '(queued for retry)' : '');
+          // Keep the failed oldest signature at the head. Do not advance past it.
+          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry)');
+          break;
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
+        saveMagicEdenProgramMonitorState();
         await waitForProgramScan(450);
       }
-    }
-
-    while (magicEdenProgramMonitor.seen.size > 5000) {
-      const oldest = magicEdenProgramMonitor.seen.values().next().value;
-      magicEdenProgramMonitor.seen.delete(oldest);
+      if (state.scanComplete && state.queue.length === 0 && state.pageNewest) {
+        state.cursor = state.pageNewest;
+        state.pageBefore = null;
+        state.pageNewest = null;
+        state.scanComplete = false;
+        saveMagicEdenProgramMonitorState();
+      }
     }
     magicEdenProgramMonitor.lastScanAt = new Date().toISOString();
+    saveMagicEdenProgramMonitorState();
   } finally {
     magicEdenProgramMonitor.running = false;
     setTimeout(runMagicEdenProgramMonitor, PROGRAM_SCAN_INTERVAL_MS).unref?.();
@@ -2166,8 +2255,9 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
     mode: 'read-only on-chain discovery; only exact Magic Eden token-activity matches are added to the Magic Eden sales feed',
     programs: MAGIC_EDEN_PROGRAMS,
     intervalMs: PROGRAM_SCAN_INTERVAL_MS,
-    signatureLimitPerProgram: PROGRAM_SIGNATURE_LIMIT,
+    signaturePageSize: PROGRAM_SIGNATURE_PAGE_SIZE,
     transactionLimitPerProgramPerCycle: PROGRAM_TXS_PER_PROGRAM_PER_CYCLE,
+    stateFileConfigured: Boolean(process.env.PROGRAM_MONITOR_STATE_FILE || process.env.SALES_STATE_FILE),
     stats: {
       running: magicEdenProgramMonitor.running,
       lastScanAt: magicEdenProgramMonitor.lastScanAt,
@@ -2178,8 +2268,10 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       requeuedTransactions: magicEdenProgramMonitor.requeuedTransactions,
       promotedSales: magicEdenProgramMonitor.promotedSales,
       enrichmentErrors: magicEdenProgramMonitor.enrichmentErrors,
-      queued: Object.fromEntries(Object.entries(magicEdenProgramMonitor.queues).map(([key, value]) => [key, value.length])),
-      droppedQueueItems: magicEdenProgramMonitor.droppedQueueItems
+      pagesFetched: magicEdenProgramMonitor.pagesFetched,
+      stateSaveErrors: magicEdenProgramMonitor.stateSaveErrors,
+      programs: Object.fromEntries(Object.entries(magicEdenProgramMonitor.programs).map(([key, value]) => [key, { cursor: value.cursor, bootstrapped: value.bootstrapped, scanComplete: value.scanComplete, pageBefore: value.pageBefore, queued: value.queue.length, oldestQueuedAt: value.queue[0]?.queuedAt || null, oldestAttempts: value.queue[0]?.attempts || 0, processed: value.processed }])),
+      droppedQueueItems: 0
     },
     recent: magicEdenProgramMonitor.recent,
     counts: magicEdenProgramMonitor.recent.reduce((out, item) => {
