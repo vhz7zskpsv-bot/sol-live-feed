@@ -1190,7 +1190,11 @@ function recordMagicEdenActivitySale(item, collection) {
     marketplace: 'Magic Eden'
   };
   const identity = signature ? signature + '|' + (mint || [time, sale.price ?? '', sale.name].join('|')) : [symbol, mint || '', time, sale.price ?? '', sale.name].join('|');
-  magicEdenScanner.salesById.set(identity, sale);
+  const prior = magicEdenScanner.salesById.get(identity);
+  // Preserve the stronger on-chain + exact Magic Eden activity verification if
+  // the rotating collection scanner later sees the same transaction.
+  if (prior?.verifiedBy && !sale.verifiedBy) return;
+  magicEdenScanner.salesById.set(identity, prior && sale.verifiedBy ? { ...prior, ...sale } : sale);
 }
 
 const magicEdenProgramActivityCache = new Map();
