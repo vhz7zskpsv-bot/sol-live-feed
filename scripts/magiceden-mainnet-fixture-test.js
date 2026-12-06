@@ -10,6 +10,8 @@ const SIGNATURES = [
   '5RSdh1CXQNkCQHxBBagdiGrvHRrcXGbgCNqAtpQzmDLRiEHGNVh6Kk8XYXvAe6frttbGrxZxoDR5kHHhgTmY4EwP',
   '3fGcvH1gL6fDAgBsXm6m8hjgUC6MzkmZSeN5oy6Ua6WfPWRuKRZUiaLUz41b5PVXaxV8DhSQtmbsHnJ3a9Co7ih4'
 ];
+const M2_FIXTURE_SIGNATURE = '3xctQ39EHCXGN5nRKNKexVf4Cs2nrYMCX3k5JUV9QmppVowSi6CPx2h6f174xNyxkeKhQx6vzfZyF25bsKAe6P8f';
+const M2_FIXTURE_MINT = '5bio1hkYVGrQKJSp7CVBAom5EKt7Abj5cnsS8VkJ2T9Z';
 const RPC_URLS = [
   'https://api.mainnet-beta.solana.com',
   'https://solana-rpc.publicnode.com'
@@ -124,7 +126,11 @@ async function fetchVerifiedTransaction(signature) {
       slot: row.slot, mint: row.tokenMint, buyer: row.buyer, seller: row.seller,
       price: row.price, priceInfo: row.priceInfo
     }));
-    const m2SaleRow = recentSaleRows.find(row => row.source === 'magiceden_v2') || null;
+    const m2SaleRow = recentSaleRows.find(row => row.signature === M2_FIXTURE_SIGNATURE) || null;
+    assert.ok(m2SaleRow, 'Expected the known M2 mainnet sale fixture in Magic Eden token activity');
+    assert.equal(m2SaleRow.mint, M2_FIXTURE_MINT);
+    assert.equal(m2SaleRow.source, 'magiceden_v2');
+    assert.equal(Number(m2SaleRow.price), 1.69);
     if (m2SaleRow?.signature) {
       try {
         const m2Transaction = await fetchVerifiedTransaction(m2SaleRow.signature);
