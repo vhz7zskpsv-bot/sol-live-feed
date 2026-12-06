@@ -129,6 +129,17 @@ assert.equal(inspectProgramTransaction(tx({ ownerChanged: false }), PROGRAMS.M2,
 assert.equal(inspectProgramTransaction(tx({ action: 'sell' }), PROGRAMS.M2, 'sig5').classification, 'known_non_sale_instruction');
 assert.equal(inspectProgramTransaction(tx({ action: 'buyV2' }), PROGRAMS.M2, 'sig-buyv2-transfer').classification, 'purchase_transfer_candidate_unverified');
 assert.equal(inspectProgramTransaction(tx({ action: 'buyV2', ownerChanged: false }), PROGRAMS.M2, 'sig-buyv2-no-transfer').classification, 'known_non_sale_instruction');
+
+const m2CorePurchase = tx({ program: 'M2', action: 'buyV2' });
+m2CorePurchase.transaction.message.instructions.push({
+  programId: PROGRAMS.M2,
+  accounts: ['buyer', 'buyer', 'seller', 'notary', 'programAsSigner'],
+  data: 'unknown-m2-sale-instruction'
+});
+const m2Participants = inspectProgramTransaction(m2CorePurchase, PROGRAMS.M2, 'sig-m2-core-sale').marketplaceParticipants;
+assert.deepEqual(m2Participants, {
+  buyer: 'buyer', seller: 'seller', source: 'M2 legacy sale account prefix'
+});
 assert.equal(SALE_INSTRUCTIONS.M2.includes('coreSell'), false);
 assert.equal(inspectProgramTransaction(tx({ action: 'coreSell' }), PROGRAMS.M2, 'sig-core-unknown').classification, 'program_activity_unclassified_instruction');
 assert.equal(inspectProgramTransaction(tx({ action: 'cancelSell' }), PROGRAMS.M2, 'sig6').classification, 'known_non_sale_instruction');
