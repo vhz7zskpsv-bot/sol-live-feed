@@ -945,7 +945,8 @@ const magicEdenScanner = {
   cycleStartedAt: null, lastCycleCompletedAt: null, lastUpdatedAt: null,
   stateLoaded: false, savePending: false,
   hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0,
-  activityPagesFetched: 0, activityPagesTruncated: 0
+  activityPagesFetched: 0, activityPagesTruncated: 0,
+  activityOffsets: new Map()
 };
 
 function loadMagicEdenScannerState() {
@@ -964,6 +965,7 @@ function loadMagicEdenScannerState() {
     magicEdenScanner.knownDirectorySymbols = new Set(Array.isArray(saved.directorySymbols) ? saved.directorySymbols.map(x => String(x).toLowerCase()) : []);
     magicEdenScanner.priorityCollectionSymbols = new Set(Array.isArray(saved.priorityCollectionSymbols) ? saved.priorityCollectionSymbols.map(x => String(x).toLowerCase()) : []);
     magicEdenScanner.lastScannedSymbol = saved.lastScannedSymbol || null;
+    magicEdenScanner.activityOffsets = new Map(Object.entries(saved.activityOffsets || {}).map(([symbol, offset]) => [symbol, Math.max(0, Number(offset) || 0)]));
     if (!magicEdenScanner.knownDirectorySymbols.size && magicEdenScanner.index > 0) {
       // Older state files did not persist the directory cursor symbol. Restart one full pass to avoid skipping collections.
       magicEdenScanner.index = 0;
@@ -991,6 +993,7 @@ function saveMagicEdenScannerState() {
       lastScannedSymbol: magicEdenScanner.lastScannedSymbol,
       directorySymbols: [...magicEdenScanner.knownDirectorySymbols],
       priorityCollectionSymbols: [...magicEdenScanner.priorityCollectionSymbols],
+      activityOffsets: Object.fromEntries(magicEdenScanner.activityOffsets),
       sales: [...magicEdenScanner.salesById.values()]
     };
     const temp = SALES_STATE_FILE + '.tmp';
@@ -1192,9 +1195,10 @@ async function scanMagicEdenCollection(collection) {
   let succeeded = false;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    // Magic Eden documents a maximum page size of 1,000. Read every page
-    // needed to cover the rolling 24-hour window instead of silently dropping
-    // all activity after the first 100 records of a busy collection.
+    // Fetch one bounded page per collection visit, then persist the next offset.
+    // This keeps the newest page in rotation while steadily walking older pages
+    // across subsequent visits instead of restarting at offset 0 every time.
+    const currentOffset = magicEdenScanner.activityOffsets.get(scanKey) || 0;
     const pageResult = await fetchRecentActivityPages(
       async (offset, limit) => findListingRows(await magicEdenGet(
         '/collections/' + encodeURIComponent(symbol) + '/activities',
@@ -1202,15 +1206,9 @@ async function scanMagicEdenCollection(collection) {
       )),
       {
         cutoff,
-        // Keep requests compatible with the live public endpoint: 1,000-row
-        // requests currently return HTTP 400 in production. Three 100-row pages
-        // preserve the same per-pass ceiling as before while confirming paging.
         limit: 100,
-        // Keep each collection scan bounded: the shared ME lane is paced at 550ms
-        // and serves both the hot scanner and the full directory scanner.
-        // Three 1,000-row pages cover up to 3,000 newest activities per pass;
-        // diagnostics flag collections that need deeper historical coverage.
-        maxPages: 3,
+        startOffset: currentOffset,
+        maxPages: 1,
         onPage: rows => {
           magicEdenScanner.rawActivityRows += rows.length;
           for (const item of rows) {
@@ -1221,9 +1219,10 @@ async function scanMagicEdenCollection(collection) {
       }
     );
     magicEdenScanner.activityPagesFetched += pageResult.pages;
+    magicEdenScanner.activityOffsets.set(scanKey, pageResult.nextOffset || 0);
     if (pageResult.truncated) {
       magicEdenScanner.activityPagesTruncated++;
-      console.warn('Magic Eden activity pagination reached its safety cap:', symbol, pageResult.pages);
+      console.log('Magic Eden activity page cursor advanced:', symbol, currentOffset, '->', pageResult.nextOffset);
     }
     succeeded = true;
     magicEdenCollectionScanAt.set(scanKey, Date.now());
