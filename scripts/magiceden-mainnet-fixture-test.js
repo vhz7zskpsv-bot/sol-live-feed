@@ -129,13 +129,26 @@ async function fetchVerifiedTransaction(signature) {
       try {
         const m2Transaction = await fetchVerifiedTransaction(m2SaleRow.signature);
         const m2Result = inspectProgramTransaction(m2Transaction, PROGRAMS.M2, m2SaleRow.signature);
+        const mmmResult = inspectProgramTransaction(m2Transaction, PROGRAMS.MMM, m2SaleRow.signature);
+        const allInstructions = [
+          ...(m2Transaction.transaction?.message?.instructions || []),
+          ...(m2Transaction.meta?.innerInstructions || []).flatMap(group => group.instructions || [])
+        ].map(ix => ({
+          programId: ix.programId || null, programIdIndex: ix.programIdIndex ?? null,
+          data: ix.data || null, parsed: ix.parsed || null,
+          accounts: ix.accounts || null
+        }));
         console.log('Magic Eden v2 M2 transaction probe:', JSON.stringify({
           activity: m2SaleRow,
           classification: m2Result.classification,
           instructionNames: m2Result.instructionNames,
           saleInstructionNames: m2Result.saleInstructionNames,
           nftTransfers: m2Result.nftTransfers,
-          paymentEvidence: m2Result.paymentEvidence
+          paymentEvidence: m2Result.paymentEvidence,
+          mmmClassification: mmmResult.classification,
+          mmmInstructionNames: mmmResult.instructionNames,
+          mmmSaleInstructionNames: mmmResult.saleInstructionNames,
+          allInstructions
         }));
       } catch (error) {
         console.log('Magic Eden v2 M2 transaction probe unavailable:', error.message);
