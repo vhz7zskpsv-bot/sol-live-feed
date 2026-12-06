@@ -6,6 +6,7 @@ const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
+const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor } = require('./magiceden-program-cursor');
 
 const app = express();
 const server = http.createServer(app);
@@ -2059,10 +2060,7 @@ const magicEdenProgramMonitor = {
   scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
   requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0, pagesFetched: 0,
   stateLoaded: false, stateSaveErrors: 0,
-  programs: Object.fromEntries(Object.keys(MAGIC_EDEN_PROGRAMS).map(label => [label, {
-    cursor: null, bootstrapped: false, pageBefore: null, pageNewest: null,
-    scanComplete: false, queue: [], processed: 0
-  }])),
+  programs: Object.fromEntries(Object.keys(MAGIC_EDEN_PROGRAMS).map(label => [label, createProgramCursorState()])),
   recent: []
 };
 
@@ -2128,47 +2126,18 @@ async function scanMagicEdenProgramSignatures(label, programId) {
     const latest = await tatumProgramRpc('getSignaturesForAddress', [
       programId, { limit: 1, commitment: 'confirmed' }
     ]);
-    state.cursor = Array.isArray(latest) && latest[0]?.signature ? String(latest[0].signature) : null;
-    state.bootstrapped = true;
-    state.pageBefore = null;
-    state.pageNewest = null;
-    state.scanComplete = false;
+    bootstrapProgramCursor(state, latest);
     saveMagicEdenProgramMonitorState();
     return;
   }
   if (state.scanComplete) return;
 
-  const options = { limit: PROGRAM_SIGNATURE_PAGE_SIZE, commitment: 'confirmed' };
-  if (state.pageBefore) options.before = state.pageBefore;
-  if (state.cursor) options.until = state.cursor;
+  const options = buildProgramSignatureRequest(state, PROGRAM_SIGNATURE_PAGE_SIZE);
   const page = await tatumProgramRpc('getSignaturesForAddress', [programId, options]);
-  const rows = Array.isArray(page) ? page.filter(item => item?.signature) : [];
+  const rows = Array.isArray(page) ? page : [];
   magicEdenProgramMonitor.pagesFetched++;
-
-  if (!rows.length) {
-    state.scanComplete = Boolean(state.pageNewest);
-    saveMagicEdenProgramMonitorState();
-    return;
-  }
-  if (!state.pageNewest) state.pageNewest = String(rows[0].signature);
-  const oldestFirst = rows.slice().reverse();
-  const queued = new Set(state.queue.map(item => item.signature));
-  const additions = [];
-  for (const item of oldestFirst) {
-    const signature = String(item.signature);
-    if (queued.has(signature)) continue;
-    queued.add(signature);
-    additions.push({
-      signature, programId, slot: item.slot ?? null, blockTime: item.blockTime ?? null,
-      attempts: 0, queuedAt: new Date().toISOString()
-    });
-    magicEdenProgramMonitor.scannedSignatures++;
-  }
-  state.queue = additions.concat(state.queue);
-  state.pageBefore = String(rows[rows.length - 1].signature);
-  if (rows.length < PROGRAM_SIGNATURE_PAGE_SIZE || state.pageBefore === state.cursor) {
-    state.scanComplete = true;
-  }
+  const merged = appendProgramSignaturePage(state, rows, programId, new Date().toISOString(), PROGRAM_SIGNATURE_PAGE_SIZE);
+  magicEdenProgramMonitor.scannedSignatures += merged.added;
   saveMagicEdenProgramMonitorState();
 }
 
@@ -2228,13 +2197,7 @@ async function runMagicEdenProgramMonitor() {
         saveMagicEdenProgramMonitorState();
         await waitForProgramScan(450);
       }
-      if (state.scanComplete && state.queue.length === 0 && state.pageNewest) {
-        state.cursor = state.pageNewest;
-        state.pageBefore = null;
-        state.pageNewest = null;
-        state.scanComplete = false;
-        saveMagicEdenProgramMonitorState();
-      }
+      if (commitProgramCursor(state)) saveMagicEdenProgramMonitorState();
     }
     magicEdenProgramMonitor.lastScanAt = new Date().toISOString();
     saveMagicEdenProgramMonitorState();
