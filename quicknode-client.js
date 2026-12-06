@@ -1,4 +1,5 @@
-function createQuickNodeClient({ url, fetchImpl = fetch, minIntervalMs = 550, now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+// Keep the free-tier DAS lane at one request/second to leave headroom for provider-side method limits.
+function createQuickNodeClient({ url, fetchImpl = fetch, minIntervalMs = 1000, now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let queue = Promise.resolve();
   let nextAllowedAt = 0;
   let cooldownUntil = 0;
