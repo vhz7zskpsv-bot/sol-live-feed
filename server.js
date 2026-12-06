@@ -2080,7 +2080,7 @@ function loadMagicEdenProgramMonitorState() {
       current.scanComplete = Boolean(prior.scanComplete);
       current.queue = Array.isArray(prior.queue) ? prior.queue.filter(item =>
         item && typeof item.signature === 'string' && item.signature.length > 20
-      ).slice(0, 20000) : [];
+      ) : [];
       current.processed = Number(prior.processed) || 0;
     }
     magicEdenProgramMonitor.recent = Array.isArray(saved.recent) ? saved.recent.slice(0, 100) : [];
