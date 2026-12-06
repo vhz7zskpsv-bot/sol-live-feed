@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {
-  PROGRAMS, SALE_INSTRUCTIONS, anchorDiscriminator, inspectProgramTransaction
+  PROGRAMS, SALE_INSTRUCTIONS, NON_SALE_INSTRUCTIONS, anchorDiscriminator, inspectProgramTransaction
 } = require('../magiceden-program-monitor');
 
 // Keep the decoder's instruction inventory pinned to the public ME Foundation
