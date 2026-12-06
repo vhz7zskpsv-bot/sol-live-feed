@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fetchRecentActivityPages } = require('../magiceden-activity-pages');
+const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('../magiceden-activity-pages');
 
 (async () => {
   const cutoff = Date.parse('2026-12-06T00:00:00.000Z');
@@ -56,6 +56,13 @@ const { fetchRecentActivityPages } = require('../magiceden-activity-pages');
     cutoff: Date.now() - 24 * 60 * 60 * 1000, startOffset: 400, limit: 100, maxPages: 1
   });
   assert.equal(finalPage.nextOffset, 0);
+
+  // Hot refresh must always read newest activity, independently of the
+  // directory backfill cursor; only backfill is allowed to advance/persist it.
+  assert.deepEqual(getMagicEdenActivityScanPlan('hot', 900), { offset: 0, persistOffset: false });
+  assert.deepEqual(getMagicEdenActivityScanPlan('hot', 0), { offset: 0, persistOffset: false });
+  assert.deepEqual(getMagicEdenActivityScanPlan('backfill', 900), { offset: 900, persistOffset: true });
+  assert.deepEqual(getMagicEdenActivityScanPlan('backfill', 0), { offset: 0, persistOffset: true });
 
   console.log('Magic Eden activity pagination tests passed.');
 })().catch(error => {
