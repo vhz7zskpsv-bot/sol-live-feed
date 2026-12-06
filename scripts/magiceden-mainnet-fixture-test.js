@@ -140,6 +140,16 @@ async function fetchVerifiedTransaction(signature) {
         });
         assert.ok(m2ExactMatch, 'Expected exact Magic Eden activity match for real M2 buyV2 transaction');
         assert.equal(Number(m2ExactMatch.price), Number(m2SaleRow.price));
+        const m2Transfer = m2Result.nftTransfers.find(item => item.mint === m2SaleRow.mint && item.to === m2SaleRow.buyer);
+        assert.equal(m2Result.classification, 'purchase_transfer_candidate_unverified');
+        assert.ok(m2Transfer, 'Expected the M2 transaction to transfer the exact NFT to Magic Eden activity buyer');
+        assert.equal(m2Result.paymentEvidence, true);
+        const m2ExactMatch = findMatchingMagicEdenSaleActivity(activityRows, {
+          signature: m2SaleRow.signature, mint: m2SaleRow.mint,
+          from: null, to: m2SaleRow.buyer, slot: m2SaleRow.slot
+        });
+        assert.ok(m2ExactMatch, 'Expected exact Magic Eden activity match for real M2 buyV2 transaction');
+        assert.equal(Number(m2ExactMatch.price), Number(m2SaleRow.price));
         const allInstructions = [
           ...(m2Transaction.transaction?.message?.instructions || []),
           ...(m2Transaction.meta?.innerInstructions || []).flatMap(group => group.instructions || [])
