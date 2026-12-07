@@ -7,6 +7,7 @@ const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./ma
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
 const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor } = require('./magiceden-program-cursor');
+const { createPriorityRequestScheduler } = require('./magiceden-request-scheduler');
 
 const app = express();
 const server = http.createServer(app);
@@ -20,13 +21,9 @@ const BITQUERY_GRAPHQL_URL = 'https://streaming.bitquery.io/graphql';
 const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
 const quicknodeClient = createQuickNodeClient({ url: QUICKNODE_RPC_URL, minIntervalMs: 550 });
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
-let magicEdenQueue = Promise.resolve();
-let magicEdenLastRequestAt = 0;
-let magicEdenActiveRequests = 0;
-// One shared, conservative request lane for both the hot and full-directory
-// scanners. This stays well below Magic Eden's published per-key request ceiling.
-const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 550; // 109 requests/min, below Magic Eden's 120 QPM public limit.
-const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 1;
+const magicEdenScheduler = createPriorityRequestScheduler({ minIntervalMs: 550, maxIntervalMs: 3000 });
+// One shared paced lane: hot activity scans outrank directory backfill. A 429
+// slows the whole lane so independent scanners cannot continue at the old rate.
 let bitqueryToken = null;
 let bitqueryTokenExpiresAt = 0;
 
@@ -584,21 +581,8 @@ function normalizeCollection(x) {
     listedCount: x.listedCount ?? x.listed_count ?? x.listed ?? null,
     verified: x.isVerified ?? x.verified ?? false, collectionAddress, raw: x };
 }
-async function magicEdenGetUnshared(path, query = {}) {
-  // Reserve a single global request slot shared by both background scanners.
-  const scheduled = magicEdenQueue.then(async () => {
-    while (magicEdenActiveRequests >= MAGIC_EDEN_MAX_CONCURRENT_REQUESTS) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    const wait = Math.max(0, MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS - (Date.now() - magicEdenLastRequestAt));
-    if (wait) await new Promise(resolve => setTimeout(resolve, wait));
-    magicEdenLastRequestAt = Date.now();
-    magicEdenActiveRequests++;
-  });
-  magicEdenQueue = scheduled.then(() => undefined, () => undefined);
-  await scheduled;
-
-  try {
+async function magicEdenGetUnshared(path, query = {}, priority = 10) {
+  return magicEdenScheduler.schedule(async () => {
     const url = new URL(MAGIC_EDEN_API_BASE + path);
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== null && String(value).length) url.searchParams.set(key, String(value));
@@ -617,49 +601,37 @@ async function magicEdenGetUnshared(path, query = {}) {
         error.status = response.status;
         error.details = body;
         if (response.status !== 429 && response.status < 500) throw error;
-        if (attempt === 3) throw error;
 
         const retryAfterHeader = response.headers.get('retry-after');
-        const retryAfterSeconds = retryAfterHeader && Number.isFinite(Number(retryAfterHeader))
-          ? Number(retryAfterHeader) : null;
-        const retryAfterDate = retryAfterHeader && retryAfterSeconds === null
-          ? Date.parse(retryAfterHeader) : NaN;
-        const retryAfterMs = retryAfterSeconds !== null
-          ? retryAfterSeconds * 1000
-          : (Number.isFinite(retryAfterDate) ? Math.max(0, retryAfterDate - Date.now()) : 0);
-        const backoffMs = Math.min(30000, Math.max(retryAfterMs, 1500 * (2 ** attempt)));
-        console.warn('Magic Eden rate/server limit; retrying request', {
-          path, status: response.status, attempt: attempt + 1, backoffMs
-        });
+        const retryAfterSeconds = retryAfterHeader && Number.isFinite(Number(retryAfterHeader)) ? Number(retryAfterHeader) : null;
+        const retryAfterDate = retryAfterHeader && retryAfterSeconds === null ? Date.parse(retryAfterHeader) : NaN;
+        const retryAfterMs = retryAfterSeconds !== null ? retryAfterSeconds * 1000 :
+          (Number.isFinite(retryAfterDate) ? Math.max(0, retryAfterDate - Date.now()) : 0);
+        const backoffMs = Math.max(retryAfterMs, Math.min(30000, 1500 * (2 ** attempt)));
+        if (response.status === 429) magicEdenScheduler.noteRateLimit(backoffMs);
+        if (attempt === 3) throw error;
+        console.warn('Magic Eden rate/server limit; retrying request', { path, status: response.status, attempt: attempt + 1, backoffMs });
         await new Promise(resolve => setTimeout(resolve, backoffMs));
       } catch (error) {
         if (error.status && error.status !== 429 && error.status < 500) throw error;
         if (attempt === 3) throw error;
         const backoffMs = Math.min(30000, 1500 * (2 ** attempt));
         const cause = error.cause || {};
-        console.warn('Magic Eden request failed; retrying', {
-          path,
-          status: error.status || 'network',
-          errorName: error.name || 'Error',
-          errorMessage: error.message || 'Unknown fetch error',
-          causeCode: cause.code || cause.errno || null,
-          causeMessage: cause.message || null,
-          attempt: attempt + 1,
-          backoffMs
-        });
+        console.warn('Magic Eden request failed; retrying', { path, status: error.status || 'network',
+          errorName: error.name || 'Error', errorMessage: error.message || 'Unknown fetch error',
+          causeCode: cause.code || cause.errno || null, causeMessage: cause.message || null,
+          attempt: attempt + 1, backoffMs });
         await new Promise(resolve => setTimeout(resolve, backoffMs));
       }
     }
     throw new Error('Magic Eden request exhausted retry attempts');
-  } finally {
-    magicEdenActiveRequests = Math.max(0, magicEdenActiveRequests - 1);
-  }
+  }, { priority, label: path });
 }
-
 const { createRequestDeduper } = require('./magiceden-request-dedupe');
 const dedupeMagicEdenRequest = createRequestDeduper();
-function magicEdenGet(path, query = {}) {
-  return dedupeMagicEdenRequest(path, query, () => magicEdenGetUnshared(path, query));
+function magicEdenGet(path, query = {}, options = {}) {
+  const priority = Number.isFinite(Number(options.priority)) ? Number(options.priority) : 10;
+  return dedupeMagicEdenRequest(path, query, () => magicEdenGetUnshared(path, query, priority));
 }
 
 const ARBITRAGE_SCANNER_ENABLED = false; // Paused to conserve Railway resources; sales and directory scanners remain enabled.
@@ -997,7 +969,7 @@ const magicEdenScanner = {
   stateLoaded: false, savePending: false,
   hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0,
   activityPagesFetched: 0, activityPagesTruncated: 0,
-  activityOffsets: new Map()
+  activityOffsets: new Map(), scanMetrics: []
 };
 
 function loadMagicEdenScannerState() {
@@ -1189,19 +1161,21 @@ function recordMagicEdenActivitySale(item, collection) {
     });
   }
   const isSale = ['buynow','acceptbid','buy','sale','auctionbuy','sold','purchase','purchasesale'].includes(normalizedType);
-  if (!isSale) return;
+  if (!isSale) return false;
 
   magicEdenScanner.recognizedSaleRows++;
+  // Return a per-row result so overlapping hot/backfill scans can report
+  // accurate local counts without diffing a shared global counter.
   const token = item.token || item.nft || item.item || item.asset || {};
   const rawTime = item.blockTime ?? item.block_time ?? item.blocktime ?? item.time ??
     item.createdAt ?? item.created_at ?? item.timestamp ?? item.ts ?? null;
   const time = normalizeMagicEdenActivityTime(rawTime);
   if (!time) {
     magicEdenScanner.missingTimestampSales++;
-    return;
+    return true;
   }
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  if (new Date(time).getTime() < cutoff) return;
+  if (new Date(time).getTime() < cutoff) return true;
 
   const rawPrice = item.priceSol ?? item.price_sol ?? item.price ?? item.amount ?? item.paymentAmount ?? null;
   const price = typeof rawPrice === 'object' && rawPrice ? (rawPrice.sol ?? rawPrice.amount ?? null) : rawPrice;
@@ -1236,8 +1210,9 @@ function recordMagicEdenActivitySale(item, collection) {
   const prior = magicEdenScanner.salesById.get(identity);
   // Preserve the stronger on-chain + exact Magic Eden activity verification if
   // the rotating collection scanner later sees the same transaction.
-  if (prior?.verifiedBy && !sale.verifiedBy) return;
+  if (prior?.verifiedBy && !sale.verifiedBy) return true;
   magicEdenScanner.salesById.set(identity, prior && sale.verifiedBy ? { ...prior, ...sale } : sale);
+  return true;
 }
 
 const magicEdenProgramActivityCache = new Map();
@@ -1361,6 +1336,10 @@ async function scanMagicEdenCollection(collection, options = {}) {
   if (Date.now() - lastScanAt < 45000) return true;
 
   let succeeded = false;
+  const scanStartedAt = Date.now();
+  let scanRawRows = 0;
+  let scanRecognizedSaleRows = 0;
+  let scanError = null;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     const scanPlan = getMagicEdenActivityScanPlan(
@@ -1371,7 +1350,7 @@ async function scanMagicEdenCollection(collection, options = {}) {
     const pageResult = await fetchRecentActivityPages(
       async (offset, limit) => findListingRows(await magicEdenGet(
         '/collections/' + encodeURIComponent(symbol) + '/activities',
-        { offset, limit }
+        { offset, limit }, { priority: hotScan ? 0 : 20 }
       )),
       {
         cutoff,
@@ -1380,8 +1359,9 @@ async function scanMagicEdenCollection(collection, options = {}) {
         maxPages: 1,
         onPage: rows => {
           magicEdenScanner.rawActivityRows += rows.length;
+          scanRawRows += rows.length;
           for (const item of rows) {
-            recordMagicEdenActivitySale(item, collection);
+            if (recordMagicEdenActivitySale(item, collection)) scanRecognizedSaleRows++;
             enqueueArbitrageListing(item, collection);
           }
         }
@@ -1398,6 +1378,7 @@ async function scanMagicEdenCollection(collection, options = {}) {
     succeeded = true;
     scanTimes.set(scanKey, Date.now());
   } catch (error) {
+    scanError = error.message;
     magicEdenScanner.errors.push(symbol + ': ' + error.message);
     if (magicEdenScanner.errors.length > 40) magicEdenScanner.errors.shift();
     console.error('Magic Eden activity lookup failed for', symbol, error.status || 'network', error.message, error.details ? JSON.stringify(error.details).slice(0, 500) : '');
@@ -1408,6 +1389,8 @@ async function scanMagicEdenCollection(collection, options = {}) {
     if (!sale.time || new Date(sale.time).getTime() < cutoff) magicEdenScanner.salesById.delete(id);
   }
   magicEdenScanner.lastUpdatedAt = new Date().toISOString();
+  magicEdenScanner.scanMetrics.push({ symbol, mode: hotScan ? 'hot' : 'backfill', startedAt: new Date(scanStartedAt).toISOString(), durationMs: Date.now() - scanStartedAt, rawRows: scanRawRows, recognizedSaleRows: scanRecognizedSaleRows, success: succeeded, error: scanError });
+  if (magicEdenScanner.scanMetrics.length > 100) magicEdenScanner.scanMetrics.shift();
   saveMagicEdenScannerState();
   return succeeded;
 }
@@ -1567,6 +1550,8 @@ async function getMagicEdenSalesSnapshot() {
     activitySamples: magicEdenScanner.activitySamples.slice(0, 8),
     activityPagesFetched: magicEdenScanner.activityPagesFetched,
     activityPagesTruncated: magicEdenScanner.activityPagesTruncated,
+    recentCollectionScans: magicEdenScanner.scanMetrics.slice(-30),
+    requestScheduler: magicEdenScheduler.getStats(),
     recognizedSaleRows: magicEdenScanner.recognizedSaleRows,
     missingTimestampSales: magicEdenScanner.missingTimestampSales,
     scanProgress: {
@@ -1607,7 +1592,7 @@ async function getGlobalNftSales(minutes) {
     await Promise.all(lookupCandidates.slice(0,16).map(async g => { g.collectionMeta = await lookupCollectionFromMint(g.sampleMint); }));
     for (const g of lookupCandidates.slice(16)) lookupCollectionFromMint(g.sampleMint).catch(() => null);
     const groupedSales = [...groups.values()].sort((a,b) => b.salesCount-a.salesCount || b.volumeSol-a.volumeSol);
-    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity + exact-signature M2/MMM token-activity matches', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
+    const data = { sales, groups:groupedSales, sourceDiagnostics:{ source:'Magic Eden public collection activity + exact-signature M2/MMM token-activity matches', sampledCollections:snapshotData.sampledCollections, directoryPages:snapshotData.directoryPages || 0, directoryCollectionsAvailable:snapshotData.directoryCollectionsAvailable || 0, discoverySource:snapshotData.discoverySource, timeRange:snapshotData.timeRange, rawActivityRows:snapshotData.rawActivityRows || 0, activityTypeCounts:snapshotData.activityTypeCounts || {}, activityPagesFetched:snapshotData.activityPagesFetched || 0, activityPagesTruncated:snapshotData.activityPagesTruncated || 0, requestScheduler:snapshotData.requestScheduler || null, recentCollectionScans:snapshotData.recentCollectionScans || [], recognizedSaleRows:snapshotData.recognizedSaleRows || 0, missingTimestampSales:snapshotData.missingTimestampSales || 0, scanProgress:snapshotData.scanProgress || null, errors:snapshotData.errors || [] } };
     salesCache.set(minutes,{at:Date.now(),data});
     return data;
   })();
