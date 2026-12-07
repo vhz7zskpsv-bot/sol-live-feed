@@ -584,7 +584,7 @@ function normalizeCollection(x) {
     listedCount: x.listedCount ?? x.listed_count ?? x.listed ?? null,
     verified: x.isVerified ?? x.verified ?? false, collectionAddress, raw: x };
 }
-async function magicEdenGet(path, query = {}) {
+async function magicEdenGetUnshared(path, query = {}) {
   // Reserve a single global request slot shared by both background scanners.
   const scheduled = magicEdenQueue.then(async () => {
     while (magicEdenActiveRequests >= MAGIC_EDEN_MAX_CONCURRENT_REQUESTS) {
@@ -636,8 +636,16 @@ async function magicEdenGet(path, query = {}) {
         if (error.status && error.status !== 429 && error.status < 500) throw error;
         if (attempt === 3) throw error;
         const backoffMs = Math.min(30000, 1500 * (2 ** attempt));
+        const cause = error.cause || {};
         console.warn('Magic Eden request failed; retrying', {
-          path, status: error.status || 'network', attempt: attempt + 1, backoffMs
+          path,
+          status: error.status || 'network',
+          errorName: error.name || 'Error',
+          errorMessage: error.message || 'Unknown fetch error',
+          causeCode: cause.code || cause.errno || null,
+          causeMessage: cause.message || null,
+          attempt: attempt + 1,
+          backoffMs
         });
         await new Promise(resolve => setTimeout(resolve, backoffMs));
       }
@@ -646,6 +654,12 @@ async function magicEdenGet(path, query = {}) {
   } finally {
     magicEdenActiveRequests = Math.max(0, magicEdenActiveRequests - 1);
   }
+}
+
+const { createRequestDeduper } = require('./magiceden-request-dedupe');
+const dedupeMagicEdenRequest = createRequestDeduper();
+function magicEdenGet(path, query = {}) {
+  return dedupeMagicEdenRequest(path, query, () => magicEdenGetUnshared(path, query));
 }
 
 const ARBITRAGE_SCANNER_ENABLED = false; // Paused to conserve Railway resources; sales and directory scanners remain enabled.
