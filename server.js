@@ -1161,19 +1161,21 @@ function recordMagicEdenActivitySale(item, collection) {
     });
   }
   const isSale = ['buynow','acceptbid','buy','sale','auctionbuy','sold','purchase','purchasesale'].includes(normalizedType);
-  if (!isSale) return;
+  if (!isSale) return false;
 
   magicEdenScanner.recognizedSaleRows++;
+  // Return a per-row result so overlapping hot/backfill scans can report
+  // accurate local counts without diffing a shared global counter.
   const token = item.token || item.nft || item.item || item.asset || {};
   const rawTime = item.blockTime ?? item.block_time ?? item.blocktime ?? item.time ??
     item.createdAt ?? item.created_at ?? item.timestamp ?? item.ts ?? null;
   const time = normalizeMagicEdenActivityTime(rawTime);
   if (!time) {
     magicEdenScanner.missingTimestampSales++;
-    return;
+    return true;
   }
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  if (new Date(time).getTime() < cutoff) return;
+  if (new Date(time).getTime() < cutoff) return true;
 
   const rawPrice = item.priceSol ?? item.price_sol ?? item.price ?? item.amount ?? item.paymentAmount ?? null;
   const price = typeof rawPrice === 'object' && rawPrice ? (rawPrice.sol ?? rawPrice.amount ?? null) : rawPrice;
@@ -1208,8 +1210,9 @@ function recordMagicEdenActivitySale(item, collection) {
   const prior = magicEdenScanner.salesById.get(identity);
   // Preserve the stronger on-chain + exact Magic Eden activity verification if
   // the rotating collection scanner later sees the same transaction.
-  if (prior?.verifiedBy && !sale.verifiedBy) return;
+  if (prior?.verifiedBy && !sale.verifiedBy) return true;
   magicEdenScanner.salesById.set(identity, prior && sale.verifiedBy ? { ...prior, ...sale } : sale);
+  return true;
 }
 
 const magicEdenProgramActivityCache = new Map();
@@ -1334,8 +1337,8 @@ async function scanMagicEdenCollection(collection, options = {}) {
 
   let succeeded = false;
   const scanStartedAt = Date.now();
-  const recognizedBefore = magicEdenScanner.recognizedSaleRows;
   let scanRawRows = 0;
+  let scanRecognizedSaleRows = 0;
   let scanError = null;
   try {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
@@ -1358,7 +1361,7 @@ async function scanMagicEdenCollection(collection, options = {}) {
           magicEdenScanner.rawActivityRows += rows.length;
           scanRawRows += rows.length;
           for (const item of rows) {
-            recordMagicEdenActivitySale(item, collection);
+            if (recordMagicEdenActivitySale(item, collection)) scanRecognizedSaleRows++;
             enqueueArbitrageListing(item, collection);
           }
         }
@@ -1386,7 +1389,7 @@ async function scanMagicEdenCollection(collection, options = {}) {
     if (!sale.time || new Date(sale.time).getTime() < cutoff) magicEdenScanner.salesById.delete(id);
   }
   magicEdenScanner.lastUpdatedAt = new Date().toISOString();
-  magicEdenScanner.scanMetrics.push({ symbol, mode: hotScan ? 'hot' : 'backfill', startedAt: new Date(scanStartedAt).toISOString(), durationMs: Date.now() - scanStartedAt, rawRows: scanRawRows, recognizedSaleRows: magicEdenScanner.recognizedSaleRows - recognizedBefore, success: succeeded, error: scanError });
+  magicEdenScanner.scanMetrics.push({ symbol, mode: hotScan ? 'hot' : 'backfill', startedAt: new Date(scanStartedAt).toISOString(), durationMs: Date.now() - scanStartedAt, rawRows: scanRawRows, recognizedSaleRows: scanRecognizedSaleRows, success: succeeded, error: scanError });
   if (magicEdenScanner.scanMetrics.length > 100) magicEdenScanner.scanMetrics.shift();
   saveMagicEdenScannerState();
   return succeeded;
