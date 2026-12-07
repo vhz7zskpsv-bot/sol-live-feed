@@ -36,11 +36,15 @@ function createPriorityRequestScheduler(options = {}) {
             consecutiveSuccesses = 0;
           }
           job.resolve(result);
+          // Let both scanner loops enqueue their next request before choosing
+          // again, so a newly queued hot scan can overtake backfill work.
+          await sleep(0);
         } catch (error) {
           stats.failed++;
           stats.lastStatus = error.status || 'network';
           consecutiveSuccesses = 0;
           job.reject(error);
+          await sleep(0);
         }
       }
     } finally {
