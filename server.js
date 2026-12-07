@@ -2048,62 +2048,127 @@ app.get('/api/wallet/balance', async (req, res) => {
 
 
 
-// Read-only wallet activity. Returns recent confirmed transactions and token changes;
-// it never signs, submits, or modifies a wallet.
+// Read-only marketplace-only wallet activity. Generic transfers and ordinary wallet
+// transactions are intentionally excluded. Cached briefly to avoid repeated RPC scans.
+const walletMarketplaceActivityCache = new Map();
+const TENSOR_MARKETPLACE_PROGRAMS = new Set([
+  'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp',
+  'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg'
+]);
+
 app.get('/api/wallet/activity', async (req, res) => {
   const address = String(req.query.address || '').trim();
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
     return res.status(400).json({ success:false, error:'Invalid Solana wallet address' });
   }
+  const cached = walletMarketplaceActivityCache.get(address);
+  if (cached && Date.now() - cached.at < 30000) {
+    res.set('Cache-Control','private, max-age=30');
+    return res.json({ ...cached.data, cached:true });
+  }
   try {
     const signatures = await solanaPublicRpc('getSignaturesForAddress', [
-      address, { limit:8, commitment:'confirmed' }
+      address, { limit:3, commitment:'confirmed' }
     ]);
-    const rows = [];
-    for (const item of (Array.isArray(signatures) ? signatures : [])) {
+    const signatureRows = Array.isArray(signatures) ? signatures : [];
+    const checked = await Promise.all(signatureRows.map(async item => {
       try {
         const tx = await solanaPublicRpc('getTransaction', [
           item.signature,
           { encoding:'jsonParsed', commitment:'confirmed', maxSupportedTransactionVersion:0 }
         ]);
-        if (!tx) continue;
+        if (!tx || tx.meta?.err) return null;
         const message = tx.transaction?.message || {};
         const keys = (message.accountKeys || []).map(key =>
           typeof key === 'string' ? key : (key.pubkey || key.toString())
         );
-        const walletIndex = keys.indexOf(address);
-        const preLamports = walletIndex >= 0 ? Number(tx.meta?.preBalances?.[walletIndex] || 0) : 0;
-        const postLamports = walletIndex >= 0 ? Number(tx.meta?.postBalances?.[walletIndex] || 0) : 0;
-        const tokenMap = new Map();
-        for (const balance of [...(tx.meta?.preTokenBalances || []), ...(tx.meta?.postTokenBalances || [])]) {
-          if (balance.owner !== address || Number(balance.uiTokenAmount?.decimals) !== 0) continue;
-          const entry = tokenMap.get(balance.mint) || { mint:balance.mint, before:0, after:0 };
-          const amount = Number(balance.uiTokenAmount?.amount || 0);
-          if ((tx.meta?.preTokenBalances || []).includes(balance)) entry.before = amount;
-          else entry.after = amount;
-          tokenMap.set(balance.mint, entry);
+        const instructions = [
+          ...(message.instructions || []),
+          ...((tx.meta?.innerInstructions || []).flatMap(group => group.instructions || []))
+        ];
+        const invoked = new Set(instructions.map(ix =>
+          ix.programId || keys[ix.programIdIndex] || ''
+        ));
+        const activities = [];
+        const addActivity = (marketplace, mint, direction) => {
+          if (!mint || !['bought','sold'].includes(direction)) return;
+          const marketplaceUrl = marketplace === 'Tensor'
+            ? 'https://www.tensor.trade/item/' + encodeURIComponent(mint)
+            : 'https://magiceden.io/item-details/' + encodeURIComponent(mint);
+          activities.push({
+            signature:item.signature, blockTime:tx.blockTime || item.blockTime || null,
+            status:'Confirmed', marketplace, mint, direction,
+            activity:marketplace + ' NFT ' + direction,
+            marketplaceUrl
+          });
+        };
+
+        // Magic Eden M2 / MMM: require a recognized sale instruction, an NFT
+        // ownership transfer involving this wallet, and payment evidence.
+        for (const [label, programId] of Object.entries(MAGIC_EDEN_PROGRAMS)) {
+          if (!invoked.has(programId)) continue;
+          const inspected = inspectProgramTransaction(tx, programId, item.signature);
+          if (!['sale_candidate_unverified','purchase_transfer_candidate_unverified'].includes(inspected.classification) ||
+              !inspected.paymentEvidence) continue;
+          for (const transfer of (inspected.nftTransfers || [])) {
+            if (transfer.to === address) addActivity('Magic Eden', transfer.mint, 'bought');
+            if (transfer.from === address) addActivity('Magic Eden', transfer.mint, 'sold');
+          }
         }
-        const nftChanges = [...tokenMap.values()].filter(x => x.before !== x.after && (x.before === 0 || x.after === 0))
-          .map(x => ({ mint:x.mint, direction:x.after > x.before ? 'received' : 'sent' }));
-        const solChange = (postLamports - preLamports) / 1e9;
-        let activity = 'Wallet transaction';
-        if (nftChanges.some(x => x.direction === 'received')) activity = solChange < 0 ? 'Possible NFT buy' : 'NFT received';
-        else if (nftChanges.some(x => x.direction === 'sent')) activity = solChange > 0 ? 'Possible NFT sale' : 'NFT sent';
-        rows.push({
-          signature:item.signature, blockTime:tx.blockTime || item.blockTime || null,
-          status:tx.meta?.err ? 'Failed' : 'Confirmed', activity,
-          solChange, feeSol:Number(tx.meta?.fee || 0) / 1e9,
-          nftChanges, slot:tx.slot || item.slot || null
-        });
+
+        // Tensor: only show completed-looking marketplace executions where this
+        // wallet is a party to an NFT ownership change and payment also moved.
+        if ([...invoked].some(programId => TENSOR_MARKETPLACE_PROGRAMS.has(programId))) {
+          const before = new Map(), after = new Map();
+          for (const balance of (tx.meta?.preTokenBalances || [])) {
+            if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
+            before.set(balance.mint + '|' + balance.owner, Number(balance.uiTokenAmount?.amount || 0));
+          }
+          for (const balance of (tx.meta?.postTokenBalances || [])) {
+            if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
+            after.set(balance.mint + '|' + balance.owner, Number(balance.uiTokenAmount?.amount || 0));
+          }
+          const mints = new Set([...before.keys(), ...after.keys()].map(key => key.split('|')[0]));
+          const preLamports = tx.meta?.preBalances || [], postLamports = tx.meta?.postBalances || [];
+          const walletIndex = keys.indexOf(address);
+          const solMoved = walletIndex >= 0 &&
+            Math.abs(Number(postLamports[walletIndex] || 0) - Number(preLamports[walletIndex] || 0)) >
+              Number(tx.meta?.fee || 0) + 1000;
+          const tokenPaymentMoved = (tx.meta?.preTokenBalances || []).some(balance =>
+            Number(balance.uiTokenAmount?.decimals) > 0 && balance.owner === address &&
+            (tx.meta?.postTokenBalances || []).some(next =>
+              next.mint === balance.mint && next.owner === address &&
+              next.uiTokenAmount?.amount !== balance.uiTokenAmount?.amount
+            )
+          );
+          if (solMoved || tokenPaymentMoved) {
+            for (const mint of mints) {
+              const beforeWallet = before.get(mint + '|' + address) || 0;
+              const afterWallet = after.get(mint + '|' + address) || 0;
+              if (beforeWallet === afterWallet) continue;
+              addActivity('Tensor', mint, afterWallet > beforeWallet ? 'bought' : 'sold');
+            }
+          }
+        }
+        return activities;
       } catch (error) {
-        console.warn('Wallet transaction detail unavailable:', item.signature, error.message);
+        console.warn('Wallet marketplace transaction lookup unavailable:', item.signature, error.message);
+        return null;
       }
-    }
-    res.set('Cache-Control','private, max-age=10');
-    res.json({ success:true, address, source:'Solana confirmed transaction history', scannedSignatures:Array.isArray(signatures)?signatures.length:0, activities:rows });
+    }));
+    const activities = checked.flat().filter(Boolean)
+      .sort((a,b) => Number(b.blockTime || 0) - Number(a.blockTime || 0));
+    const data = {
+      success:true, address, source:'Magic Eden M2/MMM + Tensor marketplace transaction decoding',
+      scannedSignatures:signatureRows.length, activities,
+      note:'Only detected marketplace NFT trades are shown. Generic transfers and non-marketplace wallet transactions are excluded; some escrow, bundled, compressed and program-mediated trades may not be decoded.'
+    };
+    walletMarketplaceActivityCache.set(address, { at:Date.now(), data });
+    res.set('Cache-Control','private, max-age=30');
+    res.json(data);
   } catch (error) {
-    console.error('Wallet activity RPC failed:', error.status || 'network', error.message);
-    res.status(error.status || 502).json({ success:false, error:'Wallet activity temporarily unavailable' });
+    console.error('Wallet marketplace activity lookup failed:', error.status || 'network', error.message);
+    res.status(error.status || 502).json({ success:false, error:'Marketplace activity temporarily unavailable' });
   }
 });
 
