@@ -2266,8 +2266,7 @@ app.get('/api/wallet/outbids', async (req, res) => {
         const offers = rowsFromMagicEden(payload).filter(row => offerIsEligible(row, own.mint));
         const competitors = offers.map(row => ({
           row, price:marketPriceSol(row,'offer'),
-          bidder:pickText(row.buyer, row.buyerAddress, row.bidder, row.bidderAddress,
-            row.owner, row.maker, row.wallet, row.walletAddress)
+          bidder:pickText(row.buyer, row.buyerAddress, row.bidder, row.bidderAddress, row.maker)
         })).filter(x => x.price !== null && x.bidder !== address)
           .sort((a,b) => b.price-a.price);
         const best = competitors[0];
