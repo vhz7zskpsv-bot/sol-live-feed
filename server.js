@@ -25,7 +25,7 @@ let magicEdenLastRequestAt = 0;
 let magicEdenActiveRequests = 0;
 // One shared, conservative request lane for both the hot and full-directory
 // scanners. This stays well below Magic Eden's published per-key request ceiling.
-const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 550; // 109 requests/min, below Magic Eden's 120 QPM public limit.
+const MAGIC_EDEN_MIN_REQUEST_INTERVAL_MS = 800; // Conservative 75 requests/min ceiling shared by all Magic Eden workers.
 const MAGIC_EDEN_MAX_CONCURRENT_REQUESTS = 1;
 let bitqueryToken = null;
 let bitqueryTokenExpiresAt = 0;
@@ -322,7 +322,7 @@ async function solanaPublicRpcRequest(method, params) {
   if (wait) await new Promise(resolve => setTimeout(resolve, wait));
 
   let primaryError;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     solanaRpcLastStartedAt = Date.now();
     try {
       return await postSolanaRpc(SOLANA_PUBLIC_RPC_URL, method, params);
@@ -617,7 +617,7 @@ async function magicEdenGet(path, query = {}) {
         error.status = response.status;
         error.details = body;
         if (response.status !== 429 && response.status < 500) throw error;
-        if (attempt === 3) throw error;
+        if (attempt === 5) throw error;
 
         const retryAfterHeader = response.headers.get('retry-after');
         const retryAfterSeconds = retryAfterHeader && Number.isFinite(Number(retryAfterHeader))
@@ -627,7 +627,7 @@ async function magicEdenGet(path, query = {}) {
         const retryAfterMs = retryAfterSeconds !== null
           ? retryAfterSeconds * 1000
           : (Number.isFinite(retryAfterDate) ? Math.max(0, retryAfterDate - Date.now()) : 0);
-        const backoffMs = Math.min(30000, Math.max(retryAfterMs, 1500 * (2 ** attempt)));
+        const backoffMs = Math.min(60000, Math.max(retryAfterMs, 2000 * (2 ** attempt)));
         console.warn('Magic Eden rate/server limit; retrying request', {
           path, status: response.status, attempt: attempt + 1, backoffMs
         });
@@ -635,7 +635,7 @@ async function magicEdenGet(path, query = {}) {
       } catch (error) {
         if (error.status && error.status !== 429 && error.status < 500) throw error;
         if (attempt === 3) throw error;
-        const backoffMs = Math.min(30000, 1500 * (2 ** attempt));
+        const backoffMs = Math.min(60000, 2000 * (2 ** attempt));
         console.warn('Magic Eden request failed; retrying', {
           path, status: error.status || 'network', attempt: attempt + 1, backoffMs
         });
