@@ -61,7 +61,7 @@ function createPriorityRequestScheduler(options = {}) {
       stats.rateLimited++;
       consecutiveSuccesses = 0;
       intervalMs = Math.min(maxIntervalMs, Math.max(intervalMs + 250, Math.ceil(intervalMs * 1.5)));
-      const cooldownMs = Math.max(intervalMs, Math.min(60000, Number(retryAfterMs) || 0));
+      const cooldownMs = Math.max(intervalMs, Math.min(300000, Number(retryAfterMs) || 0));
       cooldownUntil = Math.max(cooldownUntil, Date.now() + cooldownMs);
     },
     getStats() {
