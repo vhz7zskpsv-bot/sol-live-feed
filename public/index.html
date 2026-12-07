@@ -44,12 +44,14 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <nav class="appTabs" id="appTabs" aria-label="Dashboard sections">
 <button class="appTab active" data-app-tab="sales" type="button">Sales</button>
 <button class="appTab" data-app-tab="collections" type="button">Collection Directory</button>
+<button class="appTab" data-app-tab="new-collections" type="button">New Collections</button>
 <button class="appTab" data-app-tab="mints" type="button">Mint Scanner</button>
 <button class="appTab" data-app-tab="radar" type="button">Heating & Dumping</button>
 </nav>
 <div id="appTabPanels">
 <section class="appTabPanel active" id="app-tab-sales"></section>
 <section class="appTabPanel" id="app-tab-collections"></section>
+<section class="appTabPanel" id="app-tab-new-collections"></section>
 <section class="appTabPanel" id="app-tab-mints"></section>
 <section class="appTabPanel" id="app-tab-radar"></section>
 </div>
@@ -564,8 +566,12 @@ document.querySelectorAll('[data-min]').forEach(btn=>btn.addEventListener('click
 
 function setupAppTabs(){
  const panels={
-  sales:$('app-tab-sales'),collections:$('app-tab-collections'),mints:$('app-tab-mints'),radar:$('app-tab-radar')
+  sales:$('app-tab-sales'),collections:$('app-tab-collections'),newCollections:$('app-tab-new-collections'),mints:$('app-tab-mints'),radar:$('app-tab-radar')
  };
+ const newCollectionsPanel=document.createElement('section');
+ newCollectionsPanel.className='panel';
+ newCollectionsPanel.innerHTML='<div class="sectionHead"><h2>Newest Magic Eden Collections</h2><span id="newCollectionsCount">Loading…</span></div><div class="directoryTools"><input id="newCollectionsSearch" type="search" placeholder="Search new collections…"><button id="newCollectionsRefresh" type="button">↻ Refresh</button></div><div class="directoryMeta" id="newCollectionsMeta">Sorted by source creation date when available, otherwise first detected by this scanner.</div><div class="directoryList" id="newCollectionsResults"><div class="empty">Loading newest collections…</div></div><div class="directoryPager"><button id="newCollectionsPrev" type="button" disabled>← Previous</button><span id="newCollectionsPageLabel">Page 1</span><button id="newCollectionsNext" type="button" disabled>Next →</button></div>';
+ panels.newCollections.appendChild(newCollectionsPanel);
  const toolbar=document.querySelector('.toolbar');
  const filterGroups=toolbar?toolbar.querySelectorAll('.filters'):[];
  const layout=document.querySelector('.layout');
@@ -591,9 +597,35 @@ function setupAppTabs(){
  if(toolbar)toolbar.remove();
  if(layout)layout.remove();
  document.querySelectorAll('[data-app-tab]').forEach(button=>button.addEventListener('click',()=>setAppTab(button.dataset.appTab)));
+ $('newCollectionsSearch').addEventListener('input',()=>{newCollectionsPage=1;loadNewCollectionsPage();});
+ $('newCollectionsRefresh').addEventListener('click',()=>{newCollectionsLoaded=false;loadNewCollectionsPage();});
+ $('newCollectionsPrev').addEventListener('click',()=>{newCollectionsPage=Math.max(1,newCollectionsPage-1);loadNewCollectionsPage();});
+ $('newCollectionsNext').addEventListener('click',()=>{newCollectionsPage++;loadNewCollectionsPage();});
  $('directorySearch').addEventListener('input',()=>{directoryPage=1;loadDirectoryPage();});
  $('directoryPrev').addEventListener('click',()=>{directoryPage=Math.max(1,directoryPage-1);loadDirectoryPage();});
  $('directoryNext').addEventListener('click',()=>{directoryPage++;loadDirectoryPage();});
+}
+let newCollectionsPage=1,newCollectionsLoaded=false,newCollectionsPages=1;
+async function loadNewCollectionsPage(){
+ const results=$('newCollectionsResults');if(!results)return;
+ const q=$('newCollectionsSearch').value.trim();
+ results.innerHTML='<div class="empty">Loading newest Magic Eden collections…</div>';
+ try{
+  const response=await fetch('/api/market/new-collections?page='+newCollectionsPage+'&limit=50&q='+encodeURIComponent(q),{cache:'no-store'});
+  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Newest collection request failed');
+  newCollectionsPage=data.pagination.page;newCollectionsPages=data.pagination.pages;newCollectionsLoaded=true;
+  $('newCollectionsCount').textContent=data.pagination.total.toLocaleString()+' dated collections';
+  $('newCollectionsPageLabel').textContent='Page '+newCollectionsPage+' / '+newCollectionsPages;
+  $('newCollectionsPrev').disabled=newCollectionsPage<=1;$('newCollectionsNext').disabled=newCollectionsPage>=newCollectionsPages;
+  const diag=data.diagnostics||{};
+  $('newCollectionsMeta').textContent=(diag.note||'')+' Directory: '+Number(diag.directoryCollections||0).toLocaleString()+' total · '+Number(diag.undatedCollections||0).toLocaleString()+' without a usable date · refreshed '+(data.lastDirectoryRefreshAt?new Date(data.lastDirectoryRefreshAt).toLocaleString():'unknown');
+  results.innerHTML=data.items.length?data.items.map(item=>{
+   const avatar=item.image?'<img src="'+escapeHtml(item.image)+'" alt="" loading="lazy">':'<div class="directoryAvatar">'+escapeHtml((item.symbol||'NFT').slice(0,3))+'</div>';
+   const href='https://magiceden.io/marketplace/'+encodeURIComponent(item.symbol||'');
+   const stamp=item.sortAt?new Date(item.sortAt).toLocaleString():'Date unavailable';
+   return '<article class="directoryItem">'+avatar+'<div class="directoryInfo"><div class="directoryName">'+escapeHtml(item.name||item.symbol)+'</div><div class="directorySymbol">'+escapeHtml(item.symbol||'')+(item.verified?' · Verified':'')+'</div><div class="directoryFloor">'+escapeHtml(item.dateSource||'Date source unavailable')+': '+escapeHtml(stamp)+'</div></div><a href="'+escapeHtml(href)+'" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:11px">Magic Eden ↗</a></article>';
+  }).join(''):'<div class="empty">No dated new collections yet. The scanner records collections that appear after its existing directory baseline; it will not falsely label every old collection as new.</div>';
+ }catch(error){newCollectionsLoaded=false;$('newCollectionsMeta').textContent='Could not load newest collections: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
 }
 async function loadTensorRadar(){
  const status=$('tensorStatus'),results=$('tensorResults'),summary=$('tensorSummary'),minutes=$('tensorWindow').value;
@@ -608,6 +640,7 @@ function setAppTab(name){
  document.querySelectorAll('[data-app-tab]').forEach(button=>button.classList.toggle('active',button.dataset.appTab===name));
  document.querySelectorAll('.appTabPanel').forEach(panel=>panel.classList.toggle('active',panel.id==='app-tab-'+name));
  if(name==='collections'&&!directoryLoaded)loadDirectoryPage();
+ if(name==='new-collections'&&!newCollectionsLoaded)loadNewCollectionsPage();
  if(name==='radar')loadTensorRadar();
 }
 let directoryPage=1,directoryLoaded=false,directoryPages=1;
