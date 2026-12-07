@@ -962,7 +962,7 @@ const SALES_STATE_FILE = process.env.SALES_STATE_FILE || '/tmp/nft-sales-scanner
 const magicEdenScanner = {
   running: false, collections: [], index: 0, cycle: 0,
   salesById: new Map(), rawActivityRows: 0, recognizedSaleRows: 0,
-  knownDirectorySymbols: new Set(), priorityCollections: [], priorityCollectionSymbols: new Set(), lastScannedSymbol: null,
+  knownDirectorySymbols: new Set(), directoryFirstSeenAt: new Map(), priorityCollections: [], priorityCollectionSymbols: new Set(), lastScannedSymbol: null,
   missingTimestampSales: 0, activityTypeCounts: {}, activitySamples: [], errors: [],
   directoryPages: 0, directoryCollectionsAvailable: 0,
   cycleStartedAt: null, lastCycleCompletedAt: null, lastUpdatedAt: null,
@@ -986,6 +986,7 @@ function loadMagicEdenScannerState() {
     }));
     magicEdenScanner.index = Number.isInteger(saved.index) ? Math.max(0, saved.index) : 0;
     magicEdenScanner.knownDirectorySymbols = new Set(Array.isArray(saved.directorySymbols) ? saved.directorySymbols.map(x => String(x).toLowerCase()) : []);
+    magicEdenScanner.directoryFirstSeenAt = new Map(Object.entries(saved.directoryFirstSeenAt || {}).map(([symbol, at]) => [String(symbol).toLowerCase(), at]));
     magicEdenScanner.priorityCollectionSymbols = new Set(Array.isArray(saved.priorityCollectionSymbols) ? saved.priorityCollectionSymbols.map(x => String(x).toLowerCase()) : []);
     magicEdenScanner.lastScannedSymbol = saved.lastScannedSymbol || null;
     magicEdenScanner.activityOffsets = new Map(Object.entries(saved.activityOffsets || {}).map(([symbol, offset]) => [symbol, Math.max(0, Number(offset) || 0)]));
@@ -1015,6 +1016,7 @@ function saveMagicEdenScannerState() {
       lastCycleCompletedAt: magicEdenScanner.lastCycleCompletedAt,
       lastScannedSymbol: magicEdenScanner.lastScannedSymbol,
       directorySymbols: [...magicEdenScanner.knownDirectorySymbols],
+      directoryFirstSeenAt: Object.fromEntries(magicEdenScanner.directoryFirstSeenAt),
       priorityCollectionSymbols: [...magicEdenScanner.priorityCollectionSymbols],
       activityOffsets: Object.fromEntries(magicEdenScanner.activityOffsets),
       sales: [...magicEdenScanner.salesById.values()]
@@ -1094,6 +1096,18 @@ async function getAllMagicEdenCollections() {
     const newlyDiscovered = knownSymbols.size
       ? result.collections.filter(collection => !knownSymbols.has(String(collection.symbol || '').toLowerCase()))
       : [];
+    const detectedAt = new Date().toISOString();
+    for (const collection of result.collections) {
+      const symbol = String(collection.symbol || '').toLowerCase();
+      if (!symbol) continue;
+      const raw = collection.raw || {};
+      const rawCreatedAt = raw.createdAt ?? raw.created_at ?? raw.created ?? raw.creationDate ?? raw.creation_date ?? null;
+      collection.sourceCreatedAt = normalizeMagicEdenActivityTime(rawCreatedAt);
+      if (!magicEdenScanner.directoryFirstSeenAt.has(symbol) && knownSymbols.size && !knownSymbols.has(symbol)) {
+        magicEdenScanner.directoryFirstSeenAt.set(symbol, detectedAt);
+      }
+      collection.firstSeenAt = magicEdenScanner.directoryFirstSeenAt.get(symbol) || null;
+    }
     for (const collection of newlyDiscovered) {
       const symbol = String(collection.symbol || '').toLowerCase();
       if (symbol && !magicEdenScanner.priorityCollectionSymbols.has(symbol)) {
@@ -1102,6 +1116,7 @@ async function getAllMagicEdenCollections() {
       }
     }
     magicEdenScanner.knownDirectorySymbols = new Set(result.collections.map(collection => String(collection.symbol || '').toLowerCase()).filter(Boolean));
+    if (newlyDiscovered.length) saveMagicEdenScannerState();
     if (newlyDiscovered.length) {
       console.log('Magic Eden directory refresh discovered', newlyDiscovered.length,
         'new collections; queued', magicEdenScanner.priorityCollections.length, 'for priority scanning');
@@ -1688,6 +1703,40 @@ app.get('/api/market/directory', async (req, res) => {
   } catch (error) {
     console.error('Magic Eden collection directory failed:', error.status || 'network', error.message);
     res.status(error.status || 502).json({ success: false, error: error.message });
+  }
+});
+
+// Newest collections are ranked only by a source-provided creation timestamp or
+// the first time this scanner observed them in Magic Eden's full directory.
+// The latter is explicitly an observation time, not a claimed marketplace launch date.
+app.get('/api/market/new-collections', async (req, res) => {
+  try {
+    loadMagicEdenScannerState();
+    const directory = await getAllMagicEdenCollections();
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 50));
+    const dated = directory.collections.map(collection => {
+      const sourceCreatedAt = collection.sourceCreatedAt || null;
+      const firstSeenAt = collection.firstSeenAt || magicEdenScanner.directoryFirstSeenAt.get(String(collection.symbol || '').toLowerCase()) || null;
+      const sortAt = sourceCreatedAt || firstSeenAt;
+      return { ...collection, sourceCreatedAt, firstSeenAt, sortAt,
+        dateSource: sourceCreatedAt ? 'Magic Eden source timestamp' : (firstSeenAt ? 'First detected by scanner' : null) };
+    }).filter(collection => collection.sortAt && (!q || String(collection.name || '').toLowerCase().includes(q) || String(collection.symbol || '').toLowerCase().includes(q)))
+      .sort((a, b) => Date.parse(b.sortAt) - Date.parse(a.sortAt));
+    const total = dated.length;
+    const pages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(pages, Math.max(1, Number(req.query.page) || 1));
+    const items = dated.slice((page - 1) * limit, page * limit).map(({ raw, ...item }) => item);
+    const undatedCount = directory.collections.length - dated.length;
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json({ success:true, source:'Magic Eden public collection directory', items,
+      pagination:{ page, limit, total, pages },
+      diagnostics:{ directoryCollections:directory.collections.length, datedCollections:total, undatedCollections:undatedCount,
+        note: total ? 'Sorted by source creation timestamp when supplied; otherwise by first time the scanner observed the collection in Magic Eden’s directory. First-detected time is not the exact listing time.' : 'No creation timestamps are supplied for the current directory baseline. Newly appearing collections will be recorded on the next directory refresh.' },
+      lastDirectoryRefreshAt:directory.at });
+  } catch (error) {
+    console.error('Magic Eden newest collection directory failed:', error.status || 'network', error.message);
+    res.status(error.status || 502).json({ success:false, error:error.message });
   }
 });
 
