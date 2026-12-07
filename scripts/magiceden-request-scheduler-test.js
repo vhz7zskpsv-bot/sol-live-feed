@@ -25,6 +25,8 @@ async function run() {
   const after = scheduler.getStats();
   assert.ok(after.intervalMs > before);
   assert.equal(after.rateLimited, 1);
+  scheduler.noteRateLimit(400000);
+  assert.ok(scheduler.getStats().cooldownRemainingMs > 399000, 'long Retry-After values must not be truncated');
   await scheduler.schedule(async () => 'recovered', { priority: 0 });
   assert.equal(scheduler.getStats().succeeded, 4);
   process.stdout.write('Magic Eden priority scheduler tests passed\\n');
