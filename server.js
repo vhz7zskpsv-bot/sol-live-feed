@@ -2100,9 +2100,12 @@ async function loadData(path,label){
 
 
 const PROGRAM_MONITOR_STATE_FILE = process.env.PROGRAM_MONITOR_STATE_FILE || (SALES_STATE_FILE + '.program-monitor.json');
-const PROGRAM_SCAN_INTERVAL_MS = 120000;
+// Keep the read-only M2/MMM observer close to the chain tip and drain its
+// signature queue continuously. The former 5 transactions / 120 seconds / program
+// could not keep up with marketplace activity and let the backlog age indefinitely.
+const PROGRAM_SCAN_INTERVAL_MS = 30000;
 const PROGRAM_SIGNATURE_PAGE_SIZE = 100;
-const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 5;
+const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 20;
 const magicEdenProgramMonitor = {
   enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
   scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
@@ -2206,7 +2209,11 @@ async function runMagicEdenProgramMonitor() {
 
     for (const label of Object.keys(MAGIC_EDEN_PROGRAMS)) {
       const state = magicEdenProgramMonitor.programs[label];
-      for (let count = 0; state.scanComplete && count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
+      // Process each discovered page while older signature pages are still being
+      // paginated. Waiting for scanComplete before draining the queue caused a
+      // growing backlog during active periods. Cursor commit remains gated on
+      // scanComplete + an empty queue, so no signatures are skipped.
+      for (let count = 0; state.queue.length && count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
         const queued = state.queue[0];
         if (!queued) break;
         if (queued.nextAttemptAt && Date.now() < queued.nextAttemptAt) break;
