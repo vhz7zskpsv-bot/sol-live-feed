@@ -596,7 +596,7 @@ function setupAppTabs(){
 
  const walletPanel=document.createElement('section');
  walletPanel.className='panel';
- walletPanel.innerHTML='<div class="sectionHead"><h2>My Wallets</h2><button id="walletActivityRefresh" type="button">↻ Refresh</button></div><div class="directoryMeta">Read-only confirmed on-chain activity for your 3 tracked public addresses. No signing or transactions.</div><div id="trackedWallets" class="directoryList"></div><div class="sectionHead"><h2>Recent Wallet Activity</h2><span id="walletActivityStatus">Not loaded</span></div><div id="walletActivityResults" class="salesList"><div class="empty">Open this tab to load recent activity.</div></div><div class="directoryMeta" style="padding:0 14px 14px">Possible NFT buy/sale labels are inferred from token and SOL balance changes and may be incomplete for marketplace escrow, bundled, compressed or program-mediated trades. Marketplace bids and outbid alerts are not included yet.</div>';
+ walletPanel.innerHTML='<div class="sectionHead"><h2>My Wallets</h2><button id="walletActivityRefresh" type="button">↻ Refresh</button></div><div class="directoryMeta">Marketplace NFT trades only · Magic Eden and Tensor · read-only tracking for your 3 wallets.</div><div id="trackedWallets" class="directoryList"></div><div class="sectionHead"><h2>NFT Marketplace Activity</h2><span id="walletActivityStatus">Not loaded</span></div><div id="walletActivityResults" class="salesList"><div class="empty">Open this tab to check recent marketplace trades.</div></div><div class="directoryMeta" style="padding:0 14px 14px">Only detected Magic Eden and Tensor NFT trades are shown. Some escrow, bundled, compressed or program-mediated trades may not be decoded. Wallet transfers, Solscan links, bids and outbid alerts are excluded.</div>';
  panels.wallets.appendChild(walletPanel);
  renderTrackedWallets();
 
@@ -655,34 +655,32 @@ const TRACKED_WALLETS=[
 let walletActivityLoaded=false,walletActivityBusy=false;
 function renderTrackedWallets(){
  const el=$('trackedWallets');if(!el)return;
- el.innerHTML=TRACKED_WALLETS.map(w=>'<article class="directoryItem"><div class="directoryAvatar">◎</div><div class="directoryInfo"><div class="directoryName">'+escapeHtml(w.label)+'</div><div class="directorySymbol">'+escapeHtml(w.address)+'</div><div class="directoryFloor">Public address · read only</div></div><a href="https://solscan.io/account/'+encodeURIComponent(w.address)+'" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:11px">Solscan ↗</a></article>').join('');
+ el.innerHTML=TRACKED_WALLETS.map(w=>'<article class="directoryItem"><div class="directoryAvatar">◎</div><div class="directoryInfo"><div class="directoryName">'+escapeHtml(w.label)+'</div><div class="directorySymbol">'+escapeHtml(w.address)+'</div><div class="directoryFloor">Marketplace activity tracking · read only</div></div></article>').join('');
 }
 async function loadWalletActivity(){
  if(walletActivityBusy)return;
  walletActivityBusy=true;
  const status=$('walletActivityStatus'),results=$('walletActivityResults');
- status.textContent='Loading 3 wallets…';
- results.innerHTML='<div class="empty">Reading recent confirmed transactions from Solana RPC…</div>';
+ status.textContent='Checking marketplace trades…';
+ results.innerHTML='<div class="empty">Searching Magic Eden and Tensor marketplace activity…</div>';
  try{
-  const all=[];
   const responses=await Promise.all(TRACKED_WALLETS.map(async wallet=>{
    const response=await fetch('/api/wallet/activity?address='+encodeURIComponent(wallet.address),{cache:'no-store'});
    const data=await response.json();
-   if(!response.ok||!data.success)throw new Error(wallet.label+': '+(data.error||'Activity unavailable'));
+   if(!response.ok||!data.success)throw new Error(wallet.label+': '+(data.error||'Marketplace activity unavailable'));
    return {wallet,data};
   }));
+  const all=[];
   for(const {wallet,data} of responses)for(const item of (data.activities||[]))all.push({...item,walletLabel:wallet.label});
   all.sort((a,b)=>Number(b.blockTime||0)-Number(a.blockTime||0));
-  status.textContent=all.length+' transactions · '+TRACKED_WALLETS.length+' wallets · confirmed';
+  status.textContent=all.length+' marketplace trades · '+TRACKED_WALLETS.length+' wallets';
   results.innerHTML=all.length?all.map(item=>{
    const when=item.blockTime?new Date(item.blockTime*1000).toLocaleString():'Time unavailable';
-   const delta=Number(item.solChange||0);
-   const solText=(delta>0?'+':'')+delta.toFixed(4)+' SOL';
-   const nfts=(item.nftChanges||[]).map(x=>escapeHtml(x.direction.toUpperCase())+' · '+escapeHtml(x.mint)).join('<br>');
-   return '<article class="sale"><div style="min-width:0;flex:1"><b>'+escapeHtml(item.activity)+'</b><div class="muted">'+escapeHtml(item.walletLabel)+' · '+escapeHtml(when)+'</div><div class="muted">'+(nfts||'No standard NFT token balance change decoded')+'</div><a target="_blank" rel="noopener noreferrer" href="https://solscan.io/tx/'+encodeURIComponent(item.signature)+'" style="color:var(--cyan);font-size:11px">View transaction ↗</a></div><div style="text-align:right;white-space:nowrap"><b>'+escapeHtml(solText)+'</b><div class="muted">'+escapeHtml(item.status)+'</div></div></article>';
-  }).join(''):'<div class="empty">No recent confirmed transactions were returned for these wallets.</div>';
+   const href=item.marketplaceUrl||('https://magiceden.io/item-details/'+encodeURIComponent(item.mint||''));
+   return '<article class="sale"><div style="min-width:0;flex:1"><b>'+escapeHtml(item.marketplace)+' · NFT '+escapeHtml(item.direction)+'</b><div class="muted">'+escapeHtml(item.walletLabel)+' · '+escapeHtml(when)+'</div><div class="muted">'+escapeHtml(item.mint||'NFT mint unavailable')+'</div><a target="_blank" rel="noopener noreferrer" href="'+escapeHtml(href)+'" style="color:var(--cyan);font-size:11px">Open on '+escapeHtml(item.marketplace)+' ↗</a></div><div style="text-align:right;white-space:nowrap"><span class="muted">Confirmed</span></div></article>';
+  }).join(''):'<div class="empty">No recent Magic Eden or Tensor NFT marketplace trades detected for these wallets. This does not mean there were no trades; some escrow or complex transactions may not be decoded.</div>';
   walletActivityLoaded=true;
- }catch(error){status.textContent='Activity unavailable';results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
+ }catch(error){status.textContent='Marketplace activity unavailable';results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
  finally{walletActivityBusy=false;}
 }
 renderTrackedWallets();
