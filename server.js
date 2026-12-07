@@ -2051,6 +2051,57 @@ app.get('/api/wallet/balance', async (req, res) => {
 // Read-only marketplace-only wallet activity. Generic transfers and ordinary wallet
 // transactions are intentionally excluded. Cached briefly to avoid repeated RPC scans.
 const walletMarketplaceActivityCache = new Map();
+const walletNftEnrichmentCache = new Map();
+
+// Enrich a detected wallet trade from Magic Eden's token metadata and exact
+// mint activity. Price is accepted only when the activity row matches this tx.
+async function enrichWalletMarketplaceTrade(activity) {
+  const mint = String(activity.mint || '');
+  if (!mint) return activity;
+  const cached = walletNftEnrichmentCache.get(mint);
+  let token = cached && Date.now() - cached.at < 10 * 60 * 1000 ? cached.token : null;
+  if (!token) {
+    try {
+      const payload = await magicEdenGet('/tokens/' + encodeURIComponent(mint), {}, { priority: 2 });
+      token = payload?.token || payload?.nft || payload?.item || payload || {};
+      walletNftEnrichmentCache.set(mint, { at:Date.now(), token });
+      while (walletNftEnrichmentCache.size > 500) walletNftEnrichmentCache.delete(walletNftEnrichmentCache.keys().next().value);
+    } catch (error) {
+      console.warn('Wallet NFT metadata lookup unavailable:', mint, error.message);
+      token = {};
+    }
+  }
+  const name = pickText(token.name, token.title, token.metadata?.name, token.json?.name,
+    token.content?.metadata?.name, token.offchainMetadata?.name);
+  let enriched = { ...activity, name:name || 'Solana NFT' };
+  if (activity.marketplace === 'Magic Eden') {
+    try {
+      const payload = await magicEdenGet('/tokens/' + encodeURIComponent(mint) + '/activities',
+        { offset:0, limit:100 }, { priority:2 });
+      const rows = findListingRows(payload);
+      const signature = String(activity.signature || '');
+      const exact = rows.find(row => {
+        const rowMint = pickText(row.tokenMint, row.token_mint, row.mint, row.mintAddress,
+          row.token?.mint, row.token?.id, row.nft?.mint, row.nft?.id);
+        const rowSignature = pickText(row.signature, row.txSignature, row.tx_signature,
+          row.transaction_id, row.transactionId, row.txid, row.transaction?.signature);
+        return rowSignature === signature && (!rowMint || rowMint === mint);
+      });
+      if (exact) {
+        const price = marketPriceSol(exact, 'listing');
+        const currency = pickText(exact.currency, exact.paymentSymbol, exact.priceCurrency,
+          exact.tokenSymbol, exact.paymentToken?.symbol) || 'SOL';
+        if (price !== null) enriched.price = price;
+        enriched.priceCurrency = currency;
+        enriched.name = pickText(exact.token?.name, exact.token?.title, exact.nft?.name,
+          exact.nft?.title, exact.name, exact.tokenName, enriched.name) || 'Solana NFT';
+      }
+    } catch (error) {
+      console.warn('Wallet NFT sale price lookup unavailable:', mint, error.message);
+    }
+  }
+  return enriched;
+}
 const TENSOR_MARKETPLACE_PROGRAMS = new Set([
   'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp',
   'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg'
@@ -2156,8 +2207,10 @@ app.get('/api/wallet/activity', async (req, res) => {
         return null;
       }
     }));
-    const activities = checked.flat().filter(Boolean)
+    const detectedActivities = checked.flat().filter(Boolean)
       .sort((a,b) => Number(b.blockTime || 0) - Number(a.blockTime || 0));
+    // Metadata/price enrichment is best-effort and never suppresses a detected trade.
+    const activities = await Promise.all(detectedActivities.map(enrichWalletMarketplaceTrade));
     const data = {
       success:true, address, source:'Magic Eden M2/MMM + Tensor marketplace transaction decoding',
       scannedSignatures:signatureRows.length, activities,
