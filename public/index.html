@@ -47,6 +47,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <button class="appTab" data-app-tab="new-collections" type="button">New Collections</button>
 <button class="appTab" data-app-tab="mints" type="button">Mint Scanner</button>
 <button class="appTab" data-app-tab="radar" type="button">Heating & Dumping</button>
+<button class="appTab" data-app-tab="wallets" type="button">My Wallets</button>
 </nav>
 <div id="appTabPanels">
 <section class="appTabPanel active" id="app-tab-sales"></section>
@@ -54,6 +55,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <section class="appTabPanel" id="app-tab-new-collections"></section>
 <section class="appTabPanel" id="app-tab-mints"></section>
 <section class="appTabPanel" id="app-tab-radar"></section>
+<section class="appTabPanel" id="app-tab-wallets"></section>
 </div>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
 <div class="layout"><section class="panel"><div class="sectionHead"><h2>Collections</h2><span id="collectionCount">Loading…</span></div><div id="collections" class="collectionGrid"><div class="empty">Fetching live collection activity…</div></div><div id="allNotice" class="notice hidden"></div></section>
@@ -566,7 +568,7 @@ document.querySelectorAll('[data-min]').forEach(btn=>btn.addEventListener('click
 
 function setupAppTabs(){
  const panels={
-  sales:$('app-tab-sales'),collections:$('app-tab-collections'),newCollections:$('app-tab-new-collections'),mints:$('app-tab-mints'),radar:$('app-tab-radar')
+  sales:$('app-tab-sales'),collections:$('app-tab-collections'),newCollections:$('app-tab-new-collections'),mints:$('app-tab-mints'),radar:$('app-tab-radar'),wallets:$('app-tab-wallets')
  };
  const newCollectionsPanel=document.createElement('section');
  newCollectionsPanel.className='panel';
@@ -591,7 +593,15 @@ function setupAppTabs(){
  const radarPanel=document.createElement('section');radarPanel.className='panel';
  radarPanel.innerHTML='<div class="sectionHead"><h2>Tensor Heating & Dumping Radar</h2><span>Completed trades · Read only</span></div><div class="tensorTools"><select id="tensorWindow" aria-label="Radar time window"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="60">1 hour</option><option value="360">6 hours</option><option value="1440">24 hours</option></select><button id="tensorRefresh" type="button">Refresh Radar</button></div><div id="tensorStatus" class="tensorStatus">Tap Refresh Radar to load decoded Tensor trades. No automatic polling.</div><div id="tensorSummary" class="tensorStatus"></div><div id="tensorResults" class="tensorGrid"><div class="empty">Waiting for first refresh.</div></div>';
  panels.radar.appendChild(radarPanel);
+
+ const walletPanel=document.createElement('section');
+ walletPanel.className='panel';
+ walletPanel.innerHTML='<div class="sectionHead"><h2>My Wallets</h2><button id="walletActivityRefresh" type="button">↻ Refresh</button></div><div class="directoryMeta">Read-only confirmed on-chain activity for your 3 tracked public addresses. No signing or transactions.</div><div id="trackedWallets" class="directoryList"></div><div class="sectionHead"><h2>Recent Wallet Activity</h2><span id="walletActivityStatus">Not loaded</span></div><div id="walletActivityResults" class="salesList"><div class="empty">Open this tab to load recent activity.</div></div><div class="directoryMeta" style="padding:0 14px 14px">Possible NFT buy/sale labels are inferred from token and SOL balance changes and may be incomplete for marketplace escrow, bundled, compressed or program-mediated trades. Marketplace bids and outbid alerts are not included yet.</div>';
+ panels.wallets.appendChild(walletPanel);
+ renderTrackedWallets();
+
  $('tensorRefresh').addEventListener('click',loadTensorRadar);
+ $('walletActivityRefresh').addEventListener('click',loadWalletActivity);
  panels.mints.appendChild(mintPanel);
  if(detail)panels.collections.appendChild(detail);
  if(toolbar)toolbar.remove();
@@ -636,12 +646,54 @@ async function loadTensorRadar(){
  results.innerHTML=data.items.length?data.items.map(x=>'<article class="tensorCard"><div class="tensorName">'+escapeHtml(x.name||x.symbol||x.mint)+'</div><div class="tensorScores"><div class="tensorScore">HEATING<br><b>'+x.heatingScore+'/100</b></div><div class="tensorScore dump">DUMPING<br><b>'+x.dumpingScore+'/100</b></div></div><div class="tensorMeta">Buys '+x.buys+' · Sells '+x.sells+'<br>Buy volume '+Number(x.buyVolumeSol||0).toFixed(3)+' SOL<br>Sell volume '+Number(x.sellVolumeSol||0).toFixed(3)+' SOL<br>Total '+Number(x.volumeSol||0).toFixed(3)+' SOL<br>Sources '+escapeHtml((x.marketplaces||[]).join(', '))+'</div>'+(x.items||[]).slice(0,4).map(t=>'<div class="tensorTrade">'+escapeHtml(t.direction.toUpperCase())+' · '+Number(t.priceSol).toFixed(4)+' SOL · <a target="_blank" rel="noopener noreferrer" href="https://magiceden.io/item-details/'+encodeURIComponent(t.mint)+'">NFT ↗</a></div>').join('')+'</article>').join(''):'<div class="empty">No decoded completed Tensor trades in this window yet. This is not a zero-activity guarantee: free public RPC may delay or miss events.</div>';
  }catch(error){status.textContent='Radar error: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
 }
+
+const TRACKED_WALLETS=[
+ {label:'Wallet 1',address:'E4ikhcYtt3dQbiEeWS26DGarGLuyKf17gADgLseABJ3W'},
+ {label:'Wallet 2',address:'C3f4RWPGaMjKEkB2iBUz9FDHfdpJG6dDFxdG8UHYGT4M'},
+ {label:'Wallet 3',address:'Cs8v3kGdwW5kRSwWrS2K5RkxiTFhwsQiLmnsqTqBSMni'}
+];
+let walletActivityLoaded=false,walletActivityBusy=false;
+function renderTrackedWallets(){
+ const el=$('trackedWallets');if(!el)return;
+ el.innerHTML=TRACKED_WALLETS.map(w=>'<article class="directoryItem"><div class="directoryAvatar">◎</div><div class="directoryInfo"><div class="directoryName">'+escapeHtml(w.label)+'</div><div class="directorySymbol">'+escapeHtml(w.address)+'</div><div class="directoryFloor">Public address · read only</div></div><a href="https://solscan.io/account/'+encodeURIComponent(w.address)+'" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:11px">Solscan ↗</a></article>').join('');
+}
+async function loadWalletActivity(){
+ if(walletActivityBusy)return;
+ walletActivityBusy=true;
+ const status=$('walletActivityStatus'),results=$('walletActivityResults');
+ status.textContent='Loading 3 wallets…';
+ results.innerHTML='<div class="empty">Reading recent confirmed transactions from Solana RPC…</div>';
+ try{
+  const all=[];
+  const responses=await Promise.all(TRACKED_WALLETS.map(async wallet=>{
+   const response=await fetch('/api/wallet/activity?address='+encodeURIComponent(wallet.address),{cache:'no-store'});
+   const data=await response.json();
+   if(!response.ok||!data.success)throw new Error(wallet.label+': '+(data.error||'Activity unavailable'));
+   return {wallet,data};
+  }));
+  for(const {wallet,data} of responses)for(const item of (data.activities||[]))all.push({...item,walletLabel:wallet.label});
+  all.sort((a,b)=>Number(b.blockTime||0)-Number(a.blockTime||0));
+  status.textContent=all.length+' transactions · '+TRACKED_WALLETS.length+' wallets · confirmed';
+  results.innerHTML=all.length?all.map(item=>{
+   const when=item.blockTime?new Date(item.blockTime*1000).toLocaleString():'Time unavailable';
+   const delta=Number(item.solChange||0);
+   const solText=(delta>0?'+':'')+delta.toFixed(4)+' SOL';
+   const nfts=(item.nftChanges||[]).map(x=>escapeHtml(x.direction.toUpperCase())+' · '+escapeHtml(x.mint)).join('<br>');
+   return '<article class="sale"><div style="min-width:0;flex:1"><b>'+escapeHtml(item.activity)+'</b><div class="muted">'+escapeHtml(item.walletLabel)+' · '+escapeHtml(when)+'</div><div class="muted">'+(nfts||'No standard NFT token balance change decoded')+'</div><a target="_blank" rel="noopener noreferrer" href="https://solscan.io/tx/'+encodeURIComponent(item.signature)+'" style="color:var(--cyan);font-size:11px">View transaction ↗</a></div><div style="text-align:right;white-space:nowrap"><b>'+escapeHtml(solText)+'</b><div class="muted">'+escapeHtml(item.status)+'</div></div></article>';
+  }).join(''):'<div class="empty">No recent confirmed transactions were returned for these wallets.</div>';
+  walletActivityLoaded=true;
+ }catch(error){status.textContent='Activity unavailable';results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
+ finally{walletActivityBusy=false;}
+}
+renderTrackedWallets();
+
 function setAppTab(name){
  document.querySelectorAll('[data-app-tab]').forEach(button=>button.classList.toggle('active',button.dataset.appTab===name));
  document.querySelectorAll('.appTabPanel').forEach(panel=>panel.classList.toggle('active',panel.id==='app-tab-'+name));
  if(name==='collections'&&!directoryLoaded)loadDirectoryPage();
  if(name==='new-collections'&&!newCollectionsLoaded)loadNewCollectionsPage();
  if(name==='radar')loadTensorRadar();
+ if(name==='wallets'&&!walletActivityLoaded)loadWalletActivity();
 }
 let directoryPage=1,directoryLoaded=false,directoryPages=1;
 async function loadDirectoryPage(){

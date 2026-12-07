@@ -2046,6 +2046,67 @@ app.get('/api/wallet/balance', async (req, res) => {
   }
 });
 
+
+
+// Read-only wallet activity. Returns recent confirmed transactions and token changes;
+// it never signs, submits, or modifies a wallet.
+app.get('/api/wallet/activity', async (req, res) => {
+  const address = String(req.query.address || '').trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
+    return res.status(400).json({ success:false, error:'Invalid Solana wallet address' });
+  }
+  try {
+    const signatures = await solanaPublicRpc('getSignaturesForAddress', [
+      address, { limit:8, commitment:'confirmed' }
+    ]);
+    const rows = [];
+    for (const item of (Array.isArray(signatures) ? signatures : [])) {
+      try {
+        const tx = await solanaPublicRpc('getTransaction', [
+          item.signature,
+          { encoding:'jsonParsed', commitment:'confirmed', maxSupportedTransactionVersion:0 }
+        ]);
+        if (!tx) continue;
+        const message = tx.transaction?.message || {};
+        const keys = (message.accountKeys || []).map(key =>
+          typeof key === 'string' ? key : (key.pubkey || key.toString())
+        );
+        const walletIndex = keys.indexOf(address);
+        const preLamports = walletIndex >= 0 ? Number(tx.meta?.preBalances?.[walletIndex] || 0) : 0;
+        const postLamports = walletIndex >= 0 ? Number(tx.meta?.postBalances?.[walletIndex] || 0) : 0;
+        const tokenMap = new Map();
+        for (const balance of [...(tx.meta?.preTokenBalances || []), ...(tx.meta?.postTokenBalances || [])]) {
+          if (balance.owner !== address || Number(balance.uiTokenAmount?.decimals) !== 0) continue;
+          const entry = tokenMap.get(balance.mint) || { mint:balance.mint, before:0, after:0 };
+          const amount = Number(balance.uiTokenAmount?.amount || 0);
+          if ((tx.meta?.preTokenBalances || []).includes(balance)) entry.before = amount;
+          else entry.after = amount;
+          tokenMap.set(balance.mint, entry);
+        }
+        const nftChanges = [...tokenMap.values()].filter(x => x.before !== x.after && (x.before === 0 || x.after === 0))
+          .map(x => ({ mint:x.mint, direction:x.after > x.before ? 'received' : 'sent' }));
+        const solChange = (postLamports - preLamports) / 1e9;
+        let activity = 'Wallet transaction';
+        if (nftChanges.some(x => x.direction === 'received')) activity = solChange < 0 ? 'Possible NFT buy' : 'NFT received';
+        else if (nftChanges.some(x => x.direction === 'sent')) activity = solChange > 0 ? 'Possible NFT sale' : 'NFT sent';
+        rows.push({
+          signature:item.signature, blockTime:tx.blockTime || item.blockTime || null,
+          status:tx.meta?.err ? 'Failed' : 'Confirmed', activity,
+          solChange, feeSol:Number(tx.meta?.fee || 0) / 1e9,
+          nftChanges, slot:tx.slot || item.slot || null
+        });
+      } catch (error) {
+        console.warn('Wallet transaction detail unavailable:', item.signature, error.message);
+      }
+    }
+    res.set('Cache-Control','private, max-age=10');
+    res.json({ success:true, address, source:'Solana confirmed transaction history', scannedSignatures:Array.isArray(signatures)?signatures.length:0, activities:rows });
+  } catch (error) {
+    console.error('Wallet activity RPC failed:', error.status || 'network', error.message);
+    res.status(error.status || 502).json({ success:false, error:'Wallet activity temporarily unavailable' });
+  }
+});
+
 app.get('/api/config', (req, res) => {
   res.json({
     provider: 'Magic Eden public API + Solana public RPC',
