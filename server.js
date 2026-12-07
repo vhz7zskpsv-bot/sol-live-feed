@@ -601,7 +601,6 @@ async function magicEdenGetUnshared(path, query = {}, priority = 10) {
         error.status = response.status;
         error.details = body;
         if (response.status !== 429 && response.status < 500) throw error;
-        if (attempt === 3) throw error;
 
         const retryAfterHeader = response.headers.get('retry-after');
         const retryAfterSeconds = retryAfterHeader && Number.isFinite(Number(retryAfterHeader)) ? Number(retryAfterHeader) : null;
@@ -610,6 +609,7 @@ async function magicEdenGetUnshared(path, query = {}, priority = 10) {
           (Number.isFinite(retryAfterDate) ? Math.max(0, retryAfterDate - Date.now()) : 0);
         const backoffMs = Math.max(retryAfterMs, Math.min(30000, 1500 * (2 ** attempt)));
         if (response.status === 429) magicEdenScheduler.noteRateLimit(backoffMs);
+        if (attempt === 3) throw error;
         console.warn('Magic Eden rate/server limit; retrying request', { path, status: response.status, attempt: attempt + 1, backoffMs });
         await new Promise(resolve => setTimeout(resolve, backoffMs));
       } catch (error) {
