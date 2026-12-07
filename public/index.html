@@ -598,6 +598,7 @@ function setupAppTabs(){
  walletPanel.className='panel';
  walletPanel.innerHTML='<div class="sectionHead"><h2>My Wallets</h2><button id="walletActivityRefresh" type="button">↻ Refresh</button></div><div class="directoryMeta">Read-only confirmed on-chain activity for your 3 tracked public addresses. No signing or transactions.</div><div id="trackedWallets" class="directoryList"></div><div class="sectionHead"><h2>Recent Wallet Activity</h2><span id="walletActivityStatus">Not loaded</span></div><div id="walletActivityResults" class="salesList"><div class="empty">Open this tab to load recent activity.</div></div><div class="directoryMeta" style="padding:0 14px 14px">Possible NFT buy/sale labels are inferred from token and SOL balance changes and may be incomplete for marketplace escrow, bundled, compressed or program-mediated trades. Marketplace bids and outbid alerts are not included yet.</div>';
  panels.wallets.appendChild(walletPanel);
+ renderTrackedWallets();
 
  $('tensorRefresh').addEventListener('click',loadTensorRadar);
  $('walletActivityRefresh').addEventListener('click',loadWalletActivity);
