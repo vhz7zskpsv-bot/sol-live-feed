@@ -2225,6 +2225,83 @@ app.get('/api/wallet/activity', async (req, res) => {
   }
 });
 
+// Read-only current outbid status for the three tracked wallets.
+// It compares each active wallet offer with the highest current offer on that NFT.
+const walletOutbidCache = new Map();
+app.get('/api/wallet/outbids', async (req, res) => {
+  const address = String(req.query.address || '').trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
+    return res.status(400).json({ success:false, error:'Invalid Solana wallet address' });
+  }
+  const cached = walletOutbidCache.get(address);
+  if (cached && Date.now() - cached.at < 60000) {
+    res.set('Cache-Control','private, max-age=60');
+    return res.json({ ...cached.data, cached:true });
+  }
+  try {
+    const madePayload = await magicEdenGet('/wallets/' + encodeURIComponent(address) + '/offers_made',
+      { offset:0, limit:100, sort:'updatedAt', sort_direction:'desc' }, { priority:3 });
+    const made = rowsFromMagicEden(madePayload);
+    const active = made.filter(row => {
+      const state = String(row.status || row.state || row.orderStatus || '').toLowerCase();
+      if (state && !['active','open','valid','live','listed'].includes(state)) return false;
+      const expiry = timestampMillis(row.expiry ?? row.expiresAt ?? row.expires_at ??
+        row.expiration ?? row.expirationTime ?? row.endTime ?? row.end_time);
+      return expiry === null || expiry <= 0 || expiry > Date.now();
+    });
+    const perMint = new Map();
+    let unmatchedCollectionOffers = 0;
+    for (const offer of active) {
+      const mint = pickText(offer.tokenMint, offer.token_mint, offer.mint, offer.mintAddress,
+        offer.token?.mint, offer.token?.id, offer.nft?.mint, offer.nft?.id);
+      const ownBid = marketPriceSol(offer, 'offer');
+      if (!mint || ownBid === null) { unmatchedCollectionOffers++; continue; }
+      const prior = perMint.get(mint);
+      if (!prior || ownBid > prior.yourBid) perMint.set(mint, { offer, mint, yourBid:ownBid });
+    }
+    const checks = await Promise.all([...perMint.values()].slice(0,30).map(async own => {
+      try {
+        const payload = await magicEdenGet('/tokens/' + encodeURIComponent(own.mint) + '/offers_received',
+          { offset:0, limit:100, sort:'bidAmount', sort_direction:'desc' }, { priority:4 });
+        const offers = rowsFromMagicEden(payload).filter(row => offerIsEligible(row, own.mint));
+        const competitors = offers.map(row => ({
+          row, price:marketPriceSol(row,'offer'),
+          bidder:pickText(row.buyer, row.buyerAddress, row.bidder, row.bidderAddress,
+            row.owner, row.maker, row.wallet, row.walletAddress)
+        })).filter(x => x.price !== null && x.bidder !== address)
+          .sort((a,b) => b.price-a.price);
+        const best = competitors[0];
+        if (!best || best.price <= own.yourBid) return null;
+        const meta = await enrichWalletMarketplaceTrade({ marketplace:'Magic Eden', mint:own.mint });
+        const token = own.offer.token || own.offer.nft || {};
+        return {
+          marketplace:'Magic Eden', mint:own.mint, name:pickText(meta.name, token.name, token.title,
+            own.offer.name, own.offer.title) || 'Solana NFT',
+          collectionName:pickText(own.offer.collectionName, own.offer.collection_name,
+            own.offer.collection?.name, own.offer.collectionSymbol, own.offer.collection_symbol),
+          yourBid:own.yourBid, highestBid:best.price, difference:best.price-own.yourBid,
+          outbidder:best.bidder, updatedAt:timestampMillis(own.offer.updatedAt ?? own.offer.updated_at ??
+            own.offer.createdAt ?? own.offer.created_at),
+          marketplaceUrl:'https://magiceden.io/item-details/'+encodeURIComponent(own.mint)
+        };
+      } catch (error) {
+        console.warn('Wallet outbid lookup failed for NFT:', own.mint, error.message);
+        return null;
+      }
+    }));
+    const outbids = checks.filter(Boolean).sort((a,b)=>Number(b.updatedAt||0)-Number(a.updatedAt||0));
+    const data = { success:true, address, source:'Magic Eden wallet offers_made + token offers_received',
+      checkedBids:Math.min(perMint.size,30), unmatchedCollectionOffers, outbids,
+      note:'Current outbid status only; historical bid changes are not inferred.' };
+    walletOutbidCache.set(address,{at:Date.now(),data});
+    res.set('Cache-Control','private, max-age=60');
+    res.json(data);
+  } catch (error) {
+    console.error('Wallet outbid lookup failed:', error.status || 'network', error.message);
+    res.status(error.status || 502).json({ success:false, error:'Magic Eden outbid data temporarily unavailable' });
+  }
+});
+
 app.get('/api/config', (req, res) => {
   res.json({
     provider: 'Magic Eden public API + Solana public RPC',
