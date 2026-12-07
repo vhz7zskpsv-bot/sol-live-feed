@@ -55,6 +55,29 @@ function appendProgramSignaturePage(state, rows, programId, now = new Date().toI
   return { added: additions.length, scanComplete: state.scanComplete };
 }
 
+// Retry-delayed signatures stay in the durable queue, but must not block newer
+// signatures whose retry window has expired (head-of-line blocking).
+function findNextEligibleProgramQueueIndex(queue, now = Date.now()) {
+  if (!Array.isArray(queue)) return -1;
+  return queue.findIndex(item => !item?.nextAttemptAt || Number(item.nextAttemptAt) <= now);
+}
+
+function getProgramQueueMetrics(queue, now = Date.now()) {
+  const items = Array.isArray(queue) ? queue : [];
+  const oldest = items.reduce((found, item) => {
+    if (!item?.queuedAt) return found;
+    const time = new Date(item.queuedAt).getTime();
+    return Number.isFinite(time) && (found === null || time < found) ? time : found;
+  }, null);
+  return {
+    depth: items.length,
+    eligible: items.filter(item => !item?.nextAttemptAt || Number(item.nextAttemptAt) <= now).length,
+    oldestQueuedAt: oldest === null ? null : new Date(oldest).toISOString(),
+    oldestAgeMs: oldest === null ? null : Math.max(0, now - oldest),
+    delayed: items.filter(item => item?.nextAttemptAt && Number(item.nextAttemptAt) > now).length
+  };
+}
+
 function commitProgramCursor(state) {
   if (!state.scanComplete || state.queue.length || !state.pageNewest) return false;
   state.cursor = state.pageNewest;
@@ -69,5 +92,7 @@ module.exports = {
   bootstrapProgramCursor,
   buildProgramSignatureRequest,
   appendProgramSignaturePage,
-  commitProgramCursor
+  commitProgramCursor,
+  findNextEligibleProgramQueueIndex,
+  getProgramQueueMetrics
 };
