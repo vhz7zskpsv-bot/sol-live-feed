@@ -92,5 +92,7 @@ module.exports = {
   bootstrapProgramCursor,
   buildProgramSignatureRequest,
   appendProgramSignaturePage,
-  commitProgramCursor
+  commitProgramCursor,
+  findNextEligibleProgramQueueIndex,
+  getProgramQueueMetrics
 };
