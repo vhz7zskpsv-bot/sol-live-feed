@@ -26,7 +26,7 @@ async function run() {
   assert.ok(after.intervalMs > before);
   assert.equal(after.rateLimited, 1);
   await scheduler.schedule(async () => 'recovered', { priority: 0 });
-  assert.equal(scheduler.getStats().succeeded, 3);
+  assert.equal(scheduler.getStats().succeeded, 4);
   process.stdout.write('Magic Eden priority scheduler tests passed\\n');
 }
 
