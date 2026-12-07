@@ -6,7 +6,7 @@ const tensorRadar = require('./tensor-heating-dumping-radar');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
-const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor } = require('./magiceden-program-cursor');
+const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor, findNextEligibleProgramQueueIndex, getProgramQueueMetrics } = require('./magiceden-program-cursor');
 const { createPriorityRequestScheduler } = require('./magiceden-request-scheduler');
 
 const app = express();
@@ -2213,10 +2213,13 @@ async function runMagicEdenProgramMonitor() {
       // paginated. Waiting for scanComplete before draining the queue caused a
       // growing backlog during active periods. Cursor commit remains gated on
       // scanComplete + an empty queue, so no signatures are skipped.
+      let processedThisCycle = 0;
+      let failedThisCycle = 0;
       for (let count = 0; state.queue.length && count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
-        const queued = state.queue[0];
+        const queueIndex = findNextEligibleProgramQueueIndex(state.queue);
+        if (queueIndex < 0) break;
+        const queued = state.queue[queueIndex];
         if (!queued) break;
-        if (queued.nextAttemptAt && Date.now() < queued.nextAttemptAt) break;
         try {
           const transaction = await tatumProgramRpc('getTransaction', [
             queued.signature,
@@ -2235,8 +2238,9 @@ async function runMagicEdenProgramMonitor() {
           if (['sale_candidate_unverified', 'purchase_transfer_candidate_unverified'].includes(result.classification)) {
             await promoteVerifiedMagicEdenProgramSale(result);
           }
-          state.queue.shift();
+          state.queue.splice(queueIndex, 1);
           state.processed++;
+          processedThisCycle++;
           magicEdenProgramMonitor.recent.unshift(result);
           magicEdenProgramMonitor.fetchedTransactions++;
         } catch (error) {
@@ -2244,14 +2248,20 @@ async function runMagicEdenProgramMonitor() {
           queued.nextAttemptAt = Date.now() + Math.min(15 * 60 * 1000, 15000 * Math.pow(2, Math.min(queued.attempts - 1, 6)));
           magicEdenProgramMonitor.failedTransactions++;
           magicEdenProgramMonitor.requeuedTransactions++;
+          failedThisCycle++;
           magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
-          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry)');
-          break;
+          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry; other eligible signatures will continue)');
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
         saveMagicEdenProgramMonitorState();
         await waitForProgramScan(450);
       }
+      const queueMetrics = getProgramQueueMetrics(state.queue);
+      console.info('Magic Eden program queue cycle:', {
+        program: label, queueDepth: queueMetrics.depth, eligibleQueued: queueMetrics.eligible,
+        delayedQueued: queueMetrics.delayed, oldestQueueAgeMs: queueMetrics.oldestAgeMs,
+        processedThisCycle, failedThisCycle
+      });
       if (commitProgramCursor(state)) saveMagicEdenProgramMonitorState();
     }
     magicEdenProgramMonitor.lastScanAt = new Date().toISOString();
@@ -2286,7 +2296,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       enrichmentErrors: magicEdenProgramMonitor.enrichmentErrors,
       pagesFetched: magicEdenProgramMonitor.pagesFetched,
       stateSaveErrors: magicEdenProgramMonitor.stateSaveErrors,
-      programs: Object.fromEntries(Object.entries(magicEdenProgramMonitor.programs).map(([key, value]) => [key, { cursor: value.cursor, bootstrapped: value.bootstrapped, scanComplete: value.scanComplete, pageBefore: value.pageBefore, queued: value.queue.length, oldestQueuedAt: value.queue[0]?.queuedAt || null, oldestAttempts: value.queue[0]?.attempts || 0, processed: value.processed }])),
+      programs: Object.fromEntries(Object.entries(magicEdenProgramMonitor.programs).map(([key, value]) => { const queue = getProgramQueueMetrics(value.queue); return [key, { cursor: value.cursor, bootstrapped: value.bootstrapped, scanComplete: value.scanComplete, pageBefore: value.pageBefore, queued: queue.depth, eligibleQueued: queue.eligible, delayedQueued: queue.delayed, oldestQueuedAt: queue.oldestQueuedAt, oldestQueueAgeMs: queue.oldestAgeMs, oldestAttempts: value.queue[0]?.attempts || 0, processed: value.processed }]; })),
       droppedQueueItems: 0
     },
     recent: magicEdenProgramMonitor.recent,
@@ -2294,7 +2304,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
       out[item.classification] = (out[item.classification] || 0) + 1;
       return out;
     }, {}),
-    note: 'The monitor bootstraps at the current chain tip, then paginates newer signatures oldest-first. Its cursor advances only after every signature in the discovered range is fetched; failed oldest transactions remain queued with exponential backoff. A sale is added only after an exact Magic Eden activity match.'
+    note: 'The monitor bootstraps at the current chain tip, then paginates newer signatures oldest-first. Its cursor advances only after every signature in the discovered range is fetched; failed transactions remain queued with exponential backoff while later eligible signatures continue processing. A sale is added only after an exact Magic Eden activity match.'
   });
 });
 
