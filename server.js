@@ -1668,6 +1668,7 @@ app.post('/api/reveal-watch/collection', async (req, res) => {
       hasMore = rows.length === limit;
       page++;
     }
+    revealWatcher.pollAll().catch(() => {});
     const snapshot = revealWatcher.getSnapshot();
     const collectionItems = snapshot.items.filter(x => x.collectionSymbol === symbol.toLowerCase());
     res.status(201).json({
