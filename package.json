@@ -4,7 +4,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --check server.js && node --check magiceden-request-dedupe.js && node scripts/magiceden-request-dedupe-test.js && node scripts/magiceden-request-scheduler-test.js && node --check magiceden-program-monitor.js && node scripts/quicknode-client-test.js && node scripts/magiceden-program-monitor-test.js && node scripts/magiceden-activity-test.js && node --check magiceden-program-cursor.js && node scripts/magiceden-program-cursor-test.js && node scripts/magiceden-program-queue-test.js"
+    "test": "node --check server.js && node --check reveal-watcher.js && node --check magiceden-request-dedupe.js && node scripts/magiceden-request-dedupe-test.js && node scripts/magiceden-request-scheduler-test.js && node --check magiceden-program-monitor.js && node scripts/quicknode-client-test.js && node scripts/magiceden-program-monitor-test.js && node scripts/magiceden-activity-test.js && node --check magiceden-program-cursor.js && node scripts/magiceden-program-cursor-test.js && node scripts/magiceden-program-queue-test.js"
   },
   "dependencies": {
     "express": "^4.18.2",
