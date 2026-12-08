@@ -10,7 +10,7 @@ function validateUri(value) {
   catch { throw new Error('Enter a valid metadata JSON URL.'); }
   if (url.protocol !== 'https:') throw new Error('Only HTTPS metadata URLs are supported.');
   const host = url.hostname.toLowerCase();
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' ||
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '[::1]' ||
       /^(127\\.|10\\.|192\\.168\\.|169\\.254\\.)/.test(host) ||
       /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(host)) {
     throw new Error('Private or local network URLs are not allowed.');
