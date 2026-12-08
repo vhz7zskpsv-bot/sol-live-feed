@@ -660,7 +660,13 @@ async function loadRevealWatches(){
  if(!revealCollectionsRestored){
   status.textContent='Restoring saved collection watchlists…';results.innerHTML='<div class="empty">Loading collection watchers…</div>';
   const saved=getSavedRevealCollections();
+  let existingSymbols=new Set();
+  try{
+   const current=await fetch('/api/reveal-watch',{cache:'no-store'});const snapshot=await current.json();
+   existingSymbols=new Set((snapshot.items||[]).map(x=>String(x.collectionSymbol||'').toLowerCase()));
+  }catch(_){}
   for(const collection of saved){
+   if(existingSymbols.has(String(collection).toLowerCase()))continue;
    try{await fetch('/api/reveal-watch/collection',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({collection})});}catch(_){}
   }
   revealCollectionsRestored=true;
