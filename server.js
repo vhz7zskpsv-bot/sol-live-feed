@@ -2,7 +2,7 @@ const express = require('express');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const tensorRadar = require('./tensor-heating-dumping-radar');
+const revealWatcher = require('./reveal-watcher');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
@@ -1614,20 +1614,22 @@ async function getGlobalNftSales(minutes) {
   salesPending.set(minutes,pending);
   try { return await pending; } finally { salesPending.delete(minutes); }
 }
-// Tensor trade radar is isolated from the Magic Eden sales scanner. It only
-// observes completed, successful Tensor transactions; it never submits orders.
-tensorRadar.start();
-app.get('/api/market/tensor-radar', (req, res) => {
-  const minutes = [5,15,60,360,1440].includes(Number(req.query.minutes)) ? Number(req.query.minutes) : 15;
+// Read-only reveal watcher: checks user-added public metadata JSON URLs.
+revealWatcher.start();
+app.get('/api/reveal-watch', (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json(tensorRadar.getSnapshot(minutes));
+  res.json(revealWatcher.getSnapshot());
 });
-app.get('/api/market/tensor-sales', (req, res) => {
-  const minutes = [5,10,15,60,360,1440].includes(Number(req.query.minutes)) ? Number(req.query.minutes) : 15;
-  res.set('Cache-Control','no-store');
-  const snapshot = tensorRadar.getSnapshot(minutes);
-  const sales = tensorRadar.getSalesSnapshot(minutes);
-  res.json({ success:true, source:'Tensor Marketplace + AMM only', minutes, sales, status:snapshot.status, diagnostics:{ liveObservedRows:sales.length, note:'Independent in-memory Tensor observer; no Magic Eden data is merged. History begins when this service process starts.' } });
+app.post('/api/reveal-watch', (req, res) => {
+  try {
+    const item = revealWatcher.addWatch({ name: req.body?.name, uri: req.body?.uri });
+    res.status(201).json({ success:true, item });
+  } catch (error) {
+    res.status(400).json({ success:false, error:error.message || 'Could not add metadata URL.' });
+  }
+});
+app.delete('/api/reveal-watch/:id', (req, res) => {
+  res.json({ success:true, removed:revealWatcher.removeWatch(req.params.id) });
 });
 
 
