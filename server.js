@@ -1614,19 +1614,74 @@ async function getGlobalNftSales(minutes) {
   salesPending.set(minutes,pending);
   try { return await pending; } finally { salesPending.delete(minutes); }
 }
-// Read-only reveal watcher: checks user-added public metadata JSON URLs.
+// Read-only reveal watcher: discovers an entire collection through QuickNode DAS,
+ // then watches each public HTTPS metadata JSON URI.
 revealWatcher.start();
 app.get('/api/reveal-watch', (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json(revealWatcher.getSnapshot());
 });
-app.post('/api/reveal-watch', (req, res) => {
+app.post('/api/reveal-watch/collection', async (req, res) => {
+  const raw = String(req.body?.collection || req.body?.url || '').trim();
+  let symbol = raw;
   try {
-    const item = revealWatcher.addWatch({ name: req.body?.name, uri: req.body?.uri });
-    res.status(201).json({ success:true, item });
+    if (/^https:\/\//i.test(raw)) {
+      const parsed = new URL(raw);
+      if (!/(^|\.)magiceden\.io$/i.test(parsed.hostname)) throw new Error('Paste a Magic Eden collection link.');
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      symbol = parts[0] === 'marketplace' ? parts[1] : parts[0];
+    }
+    symbol = decodeURIComponent(String(symbol || '').trim()).replace(/\/$/, '');
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(symbol)) throw new Error('Enter a valid Magic Eden collection URL or collection symbol.');
+    const resolved = await resolveDasCollectionAddress(symbol);
+    const collectionAddress = resolved?.address;
+    if (!collectionAddress || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(collectionAddress)) {
+      return res.status(422).json({ success:false, error:'Could not resolve this collection on-chain. Check that it is a supported Magic Eden Solana collection and QuickNode is configured.' });
+    }
+    const limit = 1000;
+    let page = 1, discovered = 0, added = 0, skipped = 0, hasMore = true;
+    const MAX_COLLECTION_ASSETS = 5000;
+    while (hasMore && discovered < MAX_COLLECTION_ASSETS) {
+      const payload = await quicknodeRpc('getAssetsByGroup', {
+        groupKey:'collection', groupValue:collectionAddress, limit, page,
+        options:{ showCollectionMetadata:true, showUnverifiedCollections:false }
+      });
+      const rows = Array.isArray(payload?.items) ? payload.items : [];
+      if (!rows.length) break;
+      for (const row of rows) {
+        const asset = row?.asset && typeof row.asset === 'object' ? row.asset : row;
+        if (!asset?.id || asset.burnt === true) continue;
+        const grouping = (asset.grouping || []).find(x => x.group_key === 'collection');
+        if (!grouping || grouping.group_value !== collectionAddress) continue;
+        discovered++;
+        const metadata = asset.content?.metadata || {};
+        const uri = asset.content?.json_uri || asset.content?.metadata?.uri || asset.json_uri || asset.metadata_uri;
+        if (!uri || !/^https:\/\//i.test(String(uri))) { skipped++; continue; }
+        try {
+          const item = revealWatcher.addWatch({
+            name: metadata.name || asset.name || (symbol + ' · ' + asset.id.slice(0, 6)),
+            uri, collectionSymbol:symbol
+          });
+          if (item.status === 'queued') added++;
+        } catch (_) { skipped++; }
+      }
+      hasMore = rows.length === limit;
+      page++;
+    }
+    const snapshot = revealWatcher.getSnapshot();
+    const collectionItems = snapshot.items.filter(x => x.collectionSymbol === symbol.toLowerCase());
+    res.status(201).json({
+      success:true, symbol, collectionAddress, discovered, added,
+      watching:collectionItems.length, skipped, truncated:discovered >= MAX_COLLECTION_ASSETS,
+      source:'QuickNode Metaplex DAS full collection inventory',
+      note:'Metadata is checked in batches every 5 minutes. Only publicly accessible HTTPS metadata can be monitored.'
+    });
   } catch (error) {
-    res.status(400).json({ success:false, error:error.message || 'Could not add metadata URL.' });
+    res.status(error.status || 400).json({ success:false, error:error.message || 'Could not start collection reveal monitoring.' });
   }
+});
+app.delete('/api/reveal-watch/collection/:symbol', (req, res) => {
+  res.json({ success:true, removed:revealWatcher.removeCollection(req.params.symbol) });
 });
 app.delete('/api/reveal-watch/:id', (req, res) => {
   res.json({ success:true, removed:revealWatcher.removeWatch(req.params.id) });
