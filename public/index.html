@@ -654,12 +654,16 @@ function collectionSymbolFromInput(value){
  }
  return raw;
 }
+let revealCollectionsRestored=false;
 async function loadRevealWatches(){
  const status=$('revealWatchStatus'),results=$('revealWatchResults');if(!status||!results)return;
- status.textContent='Restoring saved collection watchlists…';results.innerHTML='<div class="empty">Loading collection watchers…</div>';
- const saved=getSavedRevealCollections();
- for(const collection of saved){
-  try{await fetch('/api/reveal-watch/collection',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({collection})});}catch(_){}
+ if(!revealCollectionsRestored){
+  status.textContent='Restoring saved collection watchlists…';results.innerHTML='<div class="empty">Loading collection watchers…</div>';
+  const saved=getSavedRevealCollections();
+  for(const collection of saved){
+   try{await fetch('/api/reveal-watch/collection',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({collection})});}catch(_){}
+  }
+  revealCollectionsRestored=true;
  }
  try{
   const response=await fetch('/api/reveal-watch',{cache:'no-store'});const data=await response.json();
