@@ -477,7 +477,7 @@ async function loadMarket(options={}){
   $('salesFeed').innerHTML='<div class="empty">Loading Magic Eden sales…</div>'; $('tensorSalesFeed').innerHTML='<div class="empty">Loading Tensor sales…</div>';
  }
  try{
-  const r=await fetch('/api/market/collections?minutes='+selectedMinutes);const data=await r.json();
+  const r=await fetch('/api/market/collections?minutes='+selectedMinutes,{cache:'no-store'});const data=await r.json();
   if(!r.ok||!data.success)throw new Error(data.error||'Marketplace feed request failed');
   allCollections=(data.collections||[]).filter(c=>Number(c.salesCount)>0);latestSales=data.sales||[];latestSalesDiagnostics=data.salesDiagnostics||null;
   const active=allCollections.filter(c=>Number(c.salesCount)>0);
