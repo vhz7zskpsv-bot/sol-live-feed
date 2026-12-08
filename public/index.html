@@ -649,7 +649,7 @@ async function loadRevealWatches(){
  const status=$('revealWatchStatus'),results=$('revealWatchResults');if(!status||!results)return;
  status.textContent='Checking public metadata URLs…';results.innerHTML='<div class="empty">Fetching metadata…</div>';
  let saved=getSavedRevealWatches();
- if(!saved.length){saved=[DEFAULT_REVEAL_WATCH];saveRevealWatches(saved);}
+ if(localStorage.getItem(REVEAL_WATCH_STORAGE)===null){saved=[DEFAULT_REVEAL_WATCH];saveRevealWatches(saved);}
  for(const item of saved){
   try{await fetch('/api/reveal-watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(item)});}catch(_){}
  }
