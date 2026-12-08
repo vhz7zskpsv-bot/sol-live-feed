@@ -21,7 +21,7 @@ const BITQUERY_GRAPHQL_URL = 'https://streaming.bitquery.io/graphql';
 const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
 const quicknodeClient = createQuickNodeClient({ url: QUICKNODE_RPC_URL, minIntervalMs: 550 });
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
-const magicEdenScheduler = createPriorityRequestScheduler({ minIntervalMs: 550, maxIntervalMs: 3000 });
+const magicEdenScheduler = createPriorityRequestScheduler({ minIntervalMs: 1000, maxIntervalMs: 5000 });
 // One shared paced lane: hot activity scans outrank directory backfill. A 429
 // slows the whole lane so independent scanners cannot continue at the old rate.
 let bitqueryToken = null;
@@ -1137,7 +1137,7 @@ async function refreshMagicEdenHotCollections() {
   if (magicEdenScanner.hotCollections.length &&
       Date.now() - magicEdenScanner.hotCollectionScanAt < 60000) return;
   try {
-    const raw = await magicEdenGet('/marketplace/popular_collections', { timeRange: '1d' });
+    const raw = await magicEdenGet('/marketplace/popular_collections', { timeRange: '1h' });
     const rows = Array.isArray(raw) ? raw :
       (raw?.collections || raw?.results || raw?.data || raw?.items || []);
     const bySymbol = new Map();
@@ -1834,6 +1834,7 @@ app.get('/api/market/collections', async (req, res) => {
       groupedSaleIdentities:salesData.groups.length, groupsResolvedToCollections:resolvedGroups, groupsResolvedToMagicEden:magicEdenGroups,
       groupsNotMatchedToCollections:Math.max(0,salesData.groups.length-resolvedGroups), unresolvedSamples:unresolvedGroups,
       note:salesData.sales.length===0?(salesData.sourceDiagnostics?.rawActivityRows ? 'Activity records were returned, but no timestamped sales in the last 24 hours were decoded. Check activityTypeCounts and missingTimestampSales.' : 'The all-collection background scan is still running; results fill in as each collection is checked.'):(salesData.sourceDiagnostics?.scanProgress?.percent < 100 ? 'Background scan in progress: '+salesData.sourceDiagnostics.scanProgress.scanned+' of '+salesData.sourceDiagnostics.scanProgress.total+' Magic Eden collections checked. The list grows as the scan continues.' : 'Magic Eden directory scan completed. This endpoint contains Magic Eden sales only; Tensor sales are available from the separate Tensor Sales endpoint.') };
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ success:true, minutes, collections, activeCollections:collections.length, directoryCount:collections.length,
       directoryPages:1, directoryHasMore:false, sales:salesData.sales, salesDiagnostics, providerErrors:{},
       sources:{ sales:'Magic Eden collection activity + exact-signature M2/MMM on-chain matches', tensorSales:'Separate Tensor Marketplace + AMM live WebSocket observer via public Solana RPC', collectionMetadata:'Magic Eden public Solana API + optional QuickNode Metaplex DAS' },
