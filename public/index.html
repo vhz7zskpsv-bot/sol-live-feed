@@ -591,7 +591,7 @@ function setupAppTabs(){
  panels.collections.appendChild(directoryPanel);
  panels.collections.appendChild(collectionPanel);
  const revealPanel=document.createElement('section');revealPanel.className='panel';
- revealPanel.innerHTML='<div class="sectionHead"><h2>Solana NFT Reveal Watcher</h2><button id="revealRefresh" type="button">↻ Refresh</button></div><div class="traitNotice">Monitors public metadata JSON URLs every 15 seconds. It can detect traits only after the project exposes them; encrypted or genuinely hidden traits cannot be recovered early. Read-only: no wallet access and no buying.</div><form id="revealWatchForm" class="directoryTools"><input id="revealWatchName" type="text" maxlength="100" placeholder="NFT / collection label (e.g. BAKERU #1050)"><input id="revealWatchUri" type="url" required placeholder="HTTPS metadata JSON URL"><button type="submit">Add to Watchlist</button></form><div class="directoryMeta" id="revealWatchStatus">Add a metadata URL to begin monitoring. BAKERU #1050 is preloaded as an example.</div><div id="revealWatchResults" class="directoryList"><div class="empty">Loading reveal watchlist…</div></div><div class="directoryMeta">Trait rarity is not guessed: accurate collection-wide rarity requires metadata for the full collection, not just one NFT.</div>';
+ revealPanel.innerHTML='<div class="sectionHead"><h2>Solana NFT Reveal Watcher</h2><button id="revealRefresh" type="button">↻ Refresh</button></div><div class="traitNotice">Paste any Magic Eden Solana collection link. The watcher discovers NFTs from the full on-chain collection inventory, including unlisted NFTs, then checks their public metadata in batches every 5 minutes. It cannot expose traits before the project publishes them. Read-only: no wallet access and no buying.</div><form id="revealWatchForm" class="directoryTools"><input id="revealWatchCollection" type="text" required placeholder="Magic Eden collection link or symbol"><button type="submit">Watch Full Collection</button></form><div class="directoryMeta" id="revealWatchStatus">Add a collection to start monitoring all discoverable NFTs.</div><div id="revealWatchResults" class="directoryList"><div class="empty">No collections added yet.</div></div><div class="directoryMeta">Full-collection rarity is not guessed. Only assets with publicly accessible HTTPS metadata URIs can be watched; each collection import is capped at 5,000 NFTs per scan.</div>';
  panels.reveal.appendChild(revealPanel);
 
  const walletPanel=document.createElement('section');
@@ -639,52 +639,64 @@ async function loadNewCollectionsPage(){
  }catch(error){newCollectionsLoaded=false;$('newCollectionsMeta').textContent='Could not load newest collections: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
 }
 
-const REVEAL_WATCH_STORAGE='solanaRevealWatchUris';
-const DEFAULT_REVEAL_WATCH={name:'BAKERU #1050',uri:'https://nft.oshi-labs.com/bakeru/meta/0000000000000000000000000/1050.json'};
-function getSavedRevealWatches(){
- try{const saved=JSON.parse(localStorage.getItem(REVEAL_WATCH_STORAGE)||'null');return Array.isArray(saved)?saved:[];}catch(_){return [];}
+const REVEAL_COLLECTION_STORAGE='solanaRevealWatchCollections';
+function getSavedRevealCollections(){
+ try{const saved=JSON.parse(localStorage.getItem(REVEAL_COLLECTION_STORAGE)||'[]');return Array.isArray(saved)?saved:[];}catch(_){return [];}
 }
-function saveRevealWatches(items){localStorage.setItem(REVEAL_WATCH_STORAGE,JSON.stringify(items));}
+function saveRevealCollections(items){localStorage.setItem(REVEAL_COLLECTION_STORAGE,JSON.stringify(items));}
+function collectionSymbolFromInput(value){
+ const raw=String(value||'').trim();
+ if(/^https:\/\//i.test(raw)){
+  const url=new URL(raw);
+  if(!/(^|\.)magiceden\.io$/i.test(url.hostname))throw new Error('Sirf Magic Eden collection link paste karo.');
+  const parts=url.pathname.split('/').filter(Boolean);
+  return decodeURIComponent(parts[0]==='marketplace'?parts[1]||'':parts[0]||'');
+ }
+ return raw;
+}
 async function loadRevealWatches(){
  const status=$('revealWatchStatus'),results=$('revealWatchResults');if(!status||!results)return;
- status.textContent='Checking public metadata URLs…';results.innerHTML='<div class="empty">Fetching metadata…</div>';
- let saved=getSavedRevealWatches();
- if(localStorage.getItem(REVEAL_WATCH_STORAGE)===null){saved=[DEFAULT_REVEAL_WATCH];saveRevealWatches(saved);}
- for(const item of saved){
-  try{await fetch('/api/reveal-watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(item)});}catch(_){}
+ status.textContent='Restoring saved collection watchlists…';results.innerHTML='<div class="empty">Loading collection watchers…</div>';
+ const saved=getSavedRevealCollections();
+ for(const collection of saved){
+  try{await fetch('/api/reveal-watch/collection',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({collection})});}catch(_){}
  }
  try{
   const response=await fetch('/api/reveal-watch',{cache:'no-store'});const data=await response.json();
   if(!response.ok||!data.success)throw new Error(data.error||'Reveal watcher request failed');
-  status.textContent=data.items.length+' metadata URLs · server checks every '+data.pollingIntervalSeconds+' seconds · updated '+new Date(data.checkedAt).toLocaleTimeString();
-  results.innerHTML=data.items.length?data.items.map(item=>{
-   const state=item.status==='traits_found'?'TRAITS DETECTED':item.status==='metadata_changed'?'METADATA CHANGED':item.status==='error'?'CHECK ERROR':'WAITING FOR REVEAL';
-   const traits=(item.traits||[]).map(t=>'<span class="traitValue" style="cursor:default">'+escapeHtml(t.traitType)+': '+escapeHtml(t.value)+'</span>').join('');
-   const image=item.image?'<a href="'+escapeHtml(item.image)+'" target="_blank" rel="noopener noreferrer">Image ↗</a>':'No image URL';
-   return '<article class="directoryItem" style="align-items:flex-start"><div class="directoryAvatar">◎</div><div class="directoryInfo"><div class="directoryName">'+escapeHtml(item.name)+'</div><div class="directorySymbol">'+state+' · '+(item.lastCheckedAt?'checked '+new Date(item.lastCheckedAt).toLocaleTimeString():'checking…')+'</div><div class="directoryFloor">'+(item.traitCount?item.traitCount+' traits detected':escapeHtml(item.error||'No public traits yet'))+' · '+image+'</div>'+(traits?'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">'+traits+'</div>':'')+'<div class="directorySymbol" style="margin-top:7px;overflow-wrap:anywhere">'+escapeHtml(item.uri)+'</div><div class="directorySymbol">Rarity: not calculated without full collection metadata</div></div><button type="button" data-remove-reveal="'+escapeHtml(item.id)+'">Remove</button></article>';
-  }).join(''):'<div class="empty">No metadata URLs in the watchlist.</div>';
-  results.querySelectorAll('[data-remove-reveal]').forEach(button=>button.addEventListener('click',async()=>{
-   const id=button.dataset.removeReveal;
-   try{await fetch('/api/reveal-watch/'+encodeURIComponent(id),{method:'DELETE'});}catch(_){}
-   const current=getSavedRevealWatches();const removed=data.items.find(x=>x.id===id);
-   if(removed)saveRevealWatches(current.filter(x=>x.uri!==removed.uri));
+  status.textContent=data.total+' NFTs monitored · '+data.revealed+' with traits · batch checks every '+Math.round(data.pollingIntervalSeconds/60)+' minutes · '+data.queued+' queued';
+  const grouped={};for(const item of data.items){const key=item.collectionSymbol||'individual';(grouped[key]||(grouped[key]=[])).push(item);}
+  const groups=Object.entries(grouped);
+  results.innerHTML=groups.length?groups.map(([symbol,items])=>{
+   const revealed=items.filter(x=>x.status==='traits_found').length;
+   const changed=items.filter(x=>x.status==='metadata_changed').length;
+   const errors=items.filter(x=>x.status==='error').length;
+   const sample=items.filter(x=>x.traitCount>0).slice(0,8);
+   const traitHtml=sample.map(item=>'<div class="directorySymbol"><b>'+escapeHtml(item.name)+'</b>: '+(item.traits||[]).map(t=>escapeHtml(t.traitType)+': '+escapeHtml(t.value)).join(' · ')+'</div>').join('');
+   return '<article class="directoryItem" style="align-items:flex-start"><div class="directoryAvatar">◎</div><div class="directoryInfo"><div class="directoryName">'+escapeHtml(symbol==='individual'?'Individual NFTs':symbol)+'</div><div class="directorySymbol">'+items.length+' NFTs · '+revealed+' revealed · '+changed+' metadata changed · '+errors+' errors</div>'+(traitHtml?'<div style="margin-top:8px">'+traitHtml+'</div>':'<div class="directoryFloor">Waiting for public metadata reveal</div>')+'</div>'+(symbol!=='individual'?'<button type="button" data-remove-reveal-collection="'+escapeHtml(symbol)+'">Remove collection</button>':'')+'</article>';
+  }).join(''):'<div class="empty">No collections in the watchlist. Paste a Magic Eden collection link above.</div>';
+  results.querySelectorAll('[data-remove-reveal-collection]').forEach(button=>button.addEventListener('click',async()=>{
+   const symbol=button.dataset.removeRevealCollection;
+   await fetch('/api/reveal-watch/collection/'+encodeURIComponent(symbol),{method:'DELETE'});
+   saveRevealCollections(getSavedRevealCollections().filter(x=>String(x).toLowerCase()!==symbol.toLowerCase()));
    loadRevealWatches();
   }));
  }catch(error){status.textContent='Reveal watcher unavailable: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
 }
 async function addRevealWatch(event){
  event.preventDefault();
- const name=$('revealWatchName').value.trim()||'Solana NFT',uri=$('revealWatchUri').value.trim();
- const status=$('revealWatchStatus');
- status.textContent='Adding metadata URL…';
+ const input=$('revealWatchCollection').value.trim(),status=$('revealWatchStatus');
+ status.textContent='Resolving collection and discovering its NFTs… this may take a little while.';
  try{
-  const response=await fetch('/api/reveal-watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,uri})});
-  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not add metadata URL');
-  const saved=getSavedRevealWatches();if(!saved.some(x=>x.uri===uri))saved.push({name,uri});saveRevealWatches(saved);
-  $('revealWatchName').value='';$('revealWatchUri').value='';await loadRevealWatches();
- }catch(error){status.textContent='Could not add URL: '+error.message;}
+  const response=await fetch('/api/reveal-watch/collection',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({collection:input})});
+  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not add collection');
+  const saved=getSavedRevealCollections();if(!saved.some(x=>String(x).toLowerCase()===data.symbol.toLowerCase()))saved.push(data.symbol);
+  saveRevealCollections(saved);$('revealWatchCollection').value='';
+  status.textContent=data.symbol+': '+data.watching+' NFTs being watched · '+data.skipped+' without supported public HTTPS metadata'+(data.truncated?' · 5,000 NFT safety cap reached':'');
+  await loadRevealWatches();
+ }catch(error){status.textContent='Could not add collection: '+error.message;}
 }
-setInterval(()=>{if(!document.hidden&&document.querySelector('[data-app-tab="reveal"].active'))loadRevealWatches();},15000);
+setInterval(()=>{if(!document.hidden&&document.querySelector('[data-app-tab="reveal"].active'))loadRevealWatches();},60000);
 
 
 const TRACKED_WALLETS=[
