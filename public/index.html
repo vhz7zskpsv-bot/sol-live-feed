@@ -46,7 +46,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <button class="appTab" data-app-tab="collections" type="button">Collection Directory</button>
 <button class="appTab" data-app-tab="new-collections" type="button">New Collections</button>
 <button class="appTab" data-app-tab="mints" type="button">Mint Scanner</button>
-<button class="appTab" data-app-tab="radar" type="button">Heating & Dumping</button>
+<button class="appTab" data-app-tab="reveal" type="button">Reveal Watcher</button>
 <button class="appTab" data-app-tab="wallets" type="button">My Wallets</button>
 </nav>
 <div id="appTabPanels">
@@ -54,7 +54,7 @@ main{max-width:1450px;margin:auto;padding:24px 22px 60px}.header{display:flex;al
 <section class="appTabPanel" id="app-tab-collections"></section>
 <section class="appTabPanel" id="app-tab-new-collections"></section>
 <section class="appTabPanel" id="app-tab-mints"></section>
-<section class="appTabPanel" id="app-tab-radar"></section>
+<section class="appTabPanel" id="app-tab-reveal"></section>
 <section class="appTabPanel" id="app-tab-wallets"></section>
 </div>
 <section class="panel toolbar"><div class="filters"><span style="color:var(--muted);font-size:11px;margin-right:3px">WINDOW</span><button class="filter" data-min="10">10m</button><button class="filter active" data-min="15">15m</button><button class="filter" data-min="60">1h</button><button class="filter" data-min="1440">24h</button></div><div class="filters"><input id="search" class="search" placeholder="Search collections…"><button class="refresh" id="refresh">↻ Refresh</button></div></section>
@@ -568,7 +568,7 @@ document.querySelectorAll('[data-min]').forEach(btn=>btn.addEventListener('click
 
 function setupAppTabs(){
  const panels={
-  sales:$('app-tab-sales'),collections:$('app-tab-collections'),newCollections:$('app-tab-new-collections'),mints:$('app-tab-mints'),radar:$('app-tab-radar'),wallets:$('app-tab-wallets')
+  sales:$('app-tab-sales'),collections:$('app-tab-collections'),newCollections:$('app-tab-new-collections'),mints:$('app-tab-mints'),reveal:$('app-tab-reveal'),wallets:$('app-tab-wallets')
  };
  const newCollectionsPanel=document.createElement('section');
  newCollectionsPanel.className='panel';
@@ -590,9 +590,9 @@ function setupAppTabs(){
  if(filterGroups[1])panels.collections.appendChild(filterGroups[1]);
  panels.collections.appendChild(directoryPanel);
  panels.collections.appendChild(collectionPanel);
- const radarPanel=document.createElement('section');radarPanel.className='panel';
- radarPanel.innerHTML='<div class="sectionHead"><h2>Tensor Heating & Dumping Radar</h2><span>Completed trades · Read only</span></div><div class="tensorTools"><select id="tensorWindow" aria-label="Radar time window"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="60">1 hour</option><option value="360">6 hours</option><option value="1440">24 hours</option></select><button id="tensorRefresh" type="button">Refresh Radar</button></div><div id="tensorStatus" class="tensorStatus">Tap Refresh Radar to load decoded Tensor trades. No automatic polling.</div><div id="tensorSummary" class="tensorStatus"></div><div id="tensorResults" class="tensorGrid"><div class="empty">Waiting for first refresh.</div></div>';
- panels.radar.appendChild(radarPanel);
+ const revealPanel=document.createElement('section');revealPanel.className='panel';
+ revealPanel.innerHTML='<div class="sectionHead"><h2>Solana NFT Reveal Watcher</h2><button id="revealRefresh" type="button">↻ Refresh</button></div><div class="traitNotice">Monitors public metadata JSON URLs every 15 seconds. It can detect traits only after the project exposes them; encrypted or genuinely hidden traits cannot be recovered early. Read-only: no wallet access and no buying.</div><form id="revealWatchForm" class="directoryTools"><input id="revealWatchName" type="text" maxlength="100" placeholder="NFT / collection label (e.g. BAKERU #1050)"><input id="revealWatchUri" type="url" required placeholder="HTTPS metadata JSON URL"><button type="submit">Add to Watchlist</button></form><div class="directoryMeta" id="revealWatchStatus">Add a metadata URL to begin monitoring. BAKERU #1050 is preloaded as an example.</div><div id="revealWatchResults" class="directoryList"><div class="empty">Loading reveal watchlist…</div></div><div class="directoryMeta">Trait rarity is not guessed: accurate collection-wide rarity requires metadata for the full collection, not just one NFT.</div>';
+ panels.reveal.appendChild(revealPanel);
 
  const walletPanel=document.createElement('section');
  walletPanel.className='panel';
@@ -600,7 +600,8 @@ function setupAppTabs(){
  panels.wallets.appendChild(walletPanel);
  renderTrackedWallets();
 
- $('tensorRefresh').addEventListener('click',loadTensorRadar);
+ $('revealRefresh').addEventListener('click',loadRevealWatches);
+ $('revealWatchForm').addEventListener('submit',addRevealWatch);
  $('walletActivityRefresh').addEventListener('click',()=>{loadWalletActivity();loadWalletOutbids();});
  panels.mints.appendChild(mintPanel);
  if(detail)panels.collections.appendChild(detail);
@@ -637,15 +638,54 @@ async function loadNewCollectionsPage(){
   }).join(''):'<div class="empty">No dated new collections yet. The scanner records collections that appear after its existing directory baseline; it will not falsely label every old collection as new.</div>';
  }catch(error){newCollectionsLoaded=false;$('newCollectionsMeta').textContent='Could not load newest collections: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
 }
-async function loadTensorRadar(){
- const status=$('tensorStatus'),results=$('tensorResults'),summary=$('tensorSummary'),minutes=$('tensorWindow').value;
- status.textContent='Loading recent completed Tensor trades…';results.innerHTML='<div class="empty">Reading public Solana RPC data…</div>';
- try{const response=await fetch('/api/market/tensor-radar?minutes='+encodeURIComponent(minutes),{cache:'no-store'});const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Radar request failed');
- const s=data.status||{},sum=data.summary||{};status.textContent='RPC '+(s.connected?'Connected':'Reconnecting / unavailable')+' · subscriptions '+(s.subscriptions||0)+' · decoded trades '+(s.decoded||0)+' · ignored non-trades '+(s.ignored||0)+' · last event '+(s.lastEventAt?new Date(s.lastEventAt).toLocaleTimeString():'none yet');
- summary.textContent='Window '+data.minutes+'m · '+sum.buys+' buys · '+sum.sells+' sells · '+Number(sum.volumeSol||0).toFixed(3)+' SOL volume · '+sum.collections+' groups';
- results.innerHTML=data.items.length?data.items.map(x=>'<article class="tensorCard"><div class="tensorName">'+escapeHtml(x.name||x.symbol||x.mint)+'</div><div class="tensorScores"><div class="tensorScore">HEATING<br><b>'+x.heatingScore+'/100</b></div><div class="tensorScore dump">DUMPING<br><b>'+x.dumpingScore+'/100</b></div></div><div class="tensorMeta">Buys '+x.buys+' · Sells '+x.sells+'<br>Buy volume '+Number(x.buyVolumeSol||0).toFixed(3)+' SOL<br>Sell volume '+Number(x.sellVolumeSol||0).toFixed(3)+' SOL<br>Total '+Number(x.volumeSol||0).toFixed(3)+' SOL<br>Sources '+escapeHtml((x.marketplaces||[]).join(', '))+'</div>'+(x.items||[]).slice(0,4).map(t=>'<div class="tensorTrade">'+escapeHtml(t.direction.toUpperCase())+' · '+Number(t.priceSol).toFixed(4)+' SOL · <a target="_blank" rel="noopener noreferrer" href="https://magiceden.io/item-details/'+encodeURIComponent(t.mint)+'">NFT ↗</a></div>').join('')+'</article>').join(''):'<div class="empty">No decoded completed Tensor trades in this window yet. This is not a zero-activity guarantee: free public RPC may delay or miss events.</div>';
- }catch(error){status.textContent='Radar error: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
+
+const REVEAL_WATCH_STORAGE='solanaRevealWatchUris';
+const DEFAULT_REVEAL_WATCH={name:'BAKERU #1050',uri:'https://nft.oshi-labs.com/bakeru/meta/0000000000000000000000000/1050.json'};
+function getSavedRevealWatches(){
+ try{const saved=JSON.parse(localStorage.getItem(REVEAL_WATCH_STORAGE)||'null');return Array.isArray(saved)?saved:[];}catch(_){return [];}
 }
+function saveRevealWatches(items){localStorage.setItem(REVEAL_WATCH_STORAGE,JSON.stringify(items));}
+async function loadRevealWatches(){
+ const status=$('revealWatchStatus'),results=$('revealWatchResults');if(!status||!results)return;
+ status.textContent='Checking public metadata URLs…';results.innerHTML='<div class="empty">Fetching metadata…</div>';
+ let saved=getSavedRevealWatches();
+ if(!saved.length){saved=[DEFAULT_REVEAL_WATCH];saveRevealWatches(saved);}
+ for(const item of saved){
+  try{await fetch('/api/reveal-watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(item)});}catch(_){}
+ }
+ try{
+  const response=await fetch('/api/reveal-watch',{cache:'no-store'});const data=await response.json();
+  if(!response.ok||!data.success)throw new Error(data.error||'Reveal watcher request failed');
+  status.textContent=data.items.length+' metadata URLs · server checks every '+data.pollingIntervalSeconds+' seconds · updated '+new Date(data.checkedAt).toLocaleTimeString();
+  results.innerHTML=data.items.length?data.items.map(item=>{
+   const state=item.status==='traits_found'?'TRAITS DETECTED':item.status==='metadata_changed'?'METADATA CHANGED':item.status==='error'?'CHECK ERROR':'WAITING FOR REVEAL';
+   const traits=(item.traits||[]).map(t=>'<span class="traitValue" style="cursor:default">'+escapeHtml(t.traitType)+': '+escapeHtml(t.value)+'</span>').join('');
+   const image=item.image?'<a href="'+escapeHtml(item.image)+'" target="_blank" rel="noopener noreferrer">Image ↗</a>':'No image URL';
+   return '<article class="directoryItem" style="align-items:flex-start"><div class="directoryAvatar">◎</div><div class="directoryInfo"><div class="directoryName">'+escapeHtml(item.name)+'</div><div class="directorySymbol">'+state+' · '+(item.lastCheckedAt?'checked '+new Date(item.lastCheckedAt).toLocaleTimeString():'checking…')+'</div><div class="directoryFloor">'+(item.traitCount?item.traitCount+' traits detected':escapeHtml(item.error||'No public traits yet'))+' · '+image+'</div>'+(traits?'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">'+traits+'</div>':'')+'<div class="directorySymbol" style="margin-top:7px;overflow-wrap:anywhere">'+escapeHtml(item.uri)+'</div><div class="directorySymbol">Rarity: not calculated without full collection metadata</div></div><button type="button" data-remove-reveal="'+escapeHtml(item.id)+'">Remove</button></article>';
+  }).join(''):'<div class="empty">No metadata URLs in the watchlist.</div>';
+  results.querySelectorAll('[data-remove-reveal]').forEach(button=>button.addEventListener('click',async()=>{
+   const id=button.dataset.removeReveal;
+   try{await fetch('/api/reveal-watch/'+encodeURIComponent(id),{method:'DELETE'});}catch(_){}
+   const current=getSavedRevealWatches();const removed=data.items.find(x=>x.id===id);
+   if(removed)saveRevealWatches(current.filter(x=>x.uri!==removed.uri));
+   loadRevealWatches();
+  }));
+ }catch(error){status.textContent='Reveal watcher unavailable: '+error.message;results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
+}
+async function addRevealWatch(event){
+ event.preventDefault();
+ const name=$('revealWatchName').value.trim()||'Solana NFT',uri=$('revealWatchUri').value.trim();
+ const status=$('revealWatchStatus');
+ status.textContent='Adding metadata URL…';
+ try{
+  const response=await fetch('/api/reveal-watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,uri})});
+  const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||'Could not add metadata URL');
+  const saved=getSavedRevealWatches();if(!saved.some(x=>x.uri===uri))saved.push({name,uri});saveRevealWatches(saved);
+  $('revealWatchName').value='';$('revealWatchUri').value='';await loadRevealWatches();
+ }catch(error){status.textContent='Could not add URL: '+error.message;}
+}
+setInterval(()=>{if(!document.hidden&&document.querySelector('[data-app-tab="reveal"].active'))loadRevealWatches();},15000);
+
 
 const TRACKED_WALLETS=[
  {label:'Wallet 1',address:'E4ikhcYtt3dQbiEeWS26DGarGLuyKf17gADgLseABJ3W'},
@@ -743,7 +783,7 @@ function setAppTab(name){
  document.querySelectorAll('.appTabPanel').forEach(panel=>panel.classList.toggle('active',panel.id==='app-tab-'+name));
  if(name==='collections'&&!directoryLoaded)loadDirectoryPage();
  if(name==='new-collections'&&!newCollectionsLoaded)loadNewCollectionsPage();
- if(name==='radar')loadTensorRadar();
+ if(name==='reveal')loadRevealWatches();
  if(name==='wallets'){if(!walletActivityLoaded)loadWalletActivity();if(!walletOutbidLoaded)loadWalletOutbids();}
 }
 let directoryPage=1,directoryLoaded=false,directoryPages=1;
