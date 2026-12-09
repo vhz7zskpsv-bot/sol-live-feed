@@ -50,7 +50,7 @@ function run() {
   assert.equal(scanner.scanMetrics.length, 100, 'diagnostic history must remain bounded');
   assert.equal(scanner.scanMetrics.at(-1).mode, 'hot');
 
-  process.stdout.write('Magic Eden collection cooldown diagnostics tests passed\\n');
+  process.stdout.write('Magic Eden collection cooldown diagnostics tests passed\n');
 }
 
 run();
