@@ -969,7 +969,7 @@ const magicEdenScanner = {
   stateLoaded: false, savePending: false,
   hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0,
   activityPagesFetched: 0, activityPagesTruncated: 0,
-  activityOffsets: new Map(), scanMetrics: []
+  activityOffsets: new Map(), scanMetrics: [], cooldownSkips: 0
 };
 
 function loadMagicEdenScannerState() {
@@ -1348,7 +1348,19 @@ async function scanMagicEdenCollection(collection, options = {}) {
   // Independent cooldowns prevent either scanner from suppressing the other.
   // Hot scans always refresh newest activity (offset 0); directory scans keep
   // their own persisted cursor for bounded 24-hour historical backfill.
-  if (Date.now() - lastScanAt < 45000) return true;
+  if (Date.now() - lastScanAt < 45000) {
+    magicEdenScanner.cooldownSkips++;
+    magicEdenScanner.scanMetrics.push({
+      symbol, mode: hotScan ? 'hot' : 'backfill',
+      attemptedAt: new Date().toISOString(),
+      lastFetchAt: new Date(lastScanAt).toISOString(),
+      offset: magicEdenScanner.activityOffsets.get(scanKey) || 0,
+      skipped: true, skipReason: '45s collection cooldown',
+      success: null, rawRows: 0, recognizedSaleRows: 0
+    });
+    if (magicEdenScanner.scanMetrics.length > 100) magicEdenScanner.scanMetrics.shift();
+    return true;
+  }
 
   let succeeded = false;
   const scanStartedAt = Date.now();
@@ -1565,7 +1577,7 @@ async function getMagicEdenSalesSnapshot() {
     activitySamples: magicEdenScanner.activitySamples.slice(0, 8),
     activityPagesFetched: magicEdenScanner.activityPagesFetched,
     activityPagesTruncated: magicEdenScanner.activityPagesTruncated,
-    recentCollectionScans: magicEdenScanner.scanMetrics.slice(-30),
+    recentCollectionScans: magicEdenScanner.scanMetrics.slice(-30),\n    cooldownSkips: magicEdenScanner.cooldownSkips,
     requestScheduler: magicEdenScheduler.getStats(),
     recognizedSaleRows: magicEdenScanner.recognizedSaleRows,
     missingTimestampSales: magicEdenScanner.missingTimestampSales,
