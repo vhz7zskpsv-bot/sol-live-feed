@@ -8,6 +8,7 @@ const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMa
 const { createQuickNodeClient } = require('./quicknode-client');
 const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor, findNextEligibleProgramQueueIndex, getProgramQueueMetrics } = require('./magiceden-program-cursor');
 const { createPriorityRequestScheduler } = require('./magiceden-request-scheduler');
+const { recordCollectionCooldownSkip } = require('./magiceden-collection-cooldown');
 
 const app = express();
 const server = http.createServer(app);
@@ -969,7 +970,7 @@ const magicEdenScanner = {
   stateLoaded: false, savePending: false,
   hotCollections: [], hotCollectionIndex: 0, hotCollectionScanAt: 0,
   activityPagesFetched: 0, activityPagesTruncated: 0,
-  activityOffsets: new Map(), scanMetrics: []
+  activityOffsets: new Map(), scanMetrics: [], cooldownSkips: 0
 };
 
 function loadMagicEdenScannerState() {
@@ -1348,7 +1349,9 @@ async function scanMagicEdenCollection(collection, options = {}) {
   // Independent cooldowns prevent either scanner from suppressing the other.
   // Hot scans always refresh newest activity (offset 0); directory scans keep
   // their own persisted cursor for bounded 24-hour historical backfill.
-  if (Date.now() - lastScanAt < 45000) return true;
+  if (recordCollectionCooldownSkip({
+    scanner: magicEdenScanner, scanTimes, scanKey, symbol, hotScan, now: Date.now()
+  })) return true;
 
   let succeeded = false;
   const scanStartedAt = Date.now();
@@ -1566,6 +1569,7 @@ async function getMagicEdenSalesSnapshot() {
     activityPagesFetched: magicEdenScanner.activityPagesFetched,
     activityPagesTruncated: magicEdenScanner.activityPagesTruncated,
     recentCollectionScans: magicEdenScanner.scanMetrics.slice(-30),
+    cooldownSkips: magicEdenScanner.cooldownSkips,
     requestScheduler: magicEdenScheduler.getStats(),
     recognizedSaleRows: magicEdenScanner.recognizedSaleRows,
     missingTimestampSales: magicEdenScanner.missingTimestampSales,
