@@ -1348,19 +1348,9 @@ async function scanMagicEdenCollection(collection, options = {}) {
   // Independent cooldowns prevent either scanner from suppressing the other.
   // Hot scans always refresh newest activity (offset 0); directory scans keep
   // their own persisted cursor for bounded 24-hour historical backfill.
-  if (Date.now() - lastScanAt < 45000) {
-    magicEdenScanner.cooldownSkips++;
-    magicEdenScanner.scanMetrics.push({
-      symbol, mode: hotScan ? 'hot' : 'backfill',
-      attemptedAt: new Date().toISOString(),
-      lastFetchAt: new Date(lastScanAt).toISOString(),
-      offset: magicEdenScanner.activityOffsets.get(scanKey) || 0,
-      skipped: true, skipReason: '45s collection cooldown',
-      success: null, rawRows: 0, recognizedSaleRows: 0
-    });
-    if (magicEdenScanner.scanMetrics.length > 100) magicEdenScanner.scanMetrics.shift();
-    return true;
-  }
+  if (recordCollectionCooldownSkip({
+    scanner: magicEdenScanner, scanTimes, scanKey, symbol, hotScan, now: Date.now()
+  })) return true;
 
   let succeeded = false;
   const scanStartedAt = Date.now();
