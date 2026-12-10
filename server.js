@@ -2425,7 +2425,7 @@ const PROGRAM_SCAN_INTERVAL_MS = 30000;
 const PROGRAM_SIGNATURE_PAGE_SIZE = 100;
 const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 20;
 const magicEdenProgramMonitor = {
-  enabled: Boolean(TATUM_MAINNET_API_KEY), running: false, lastScanAt: null, lastError: null,
+  enabled: Boolean(QUICKNODE_RPC_URL), running: false, lastScanAt: null, lastError: null,
   scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
   requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0, pagesFetched: 0,
   stateLoaded: false, stateSaveErrors: 0,
@@ -2485,14 +2485,17 @@ function waitForProgramScan(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function tatumProgramRpc(method, params) {
-  return tatumRpc(method, params);
+async function magicEdenProgramRpc(method, params) {
+  // Use the already-configured QuickNode RPC for M2/MMM discovery and
+  // transaction hydration. Tatum's account currently returns HTTP 402, which
+  // leaves the signature queue empty and prevents fresh on-chain enrichment.
+  return quicknodeRpc(method, params);
 }
 
 async function scanMagicEdenProgramSignatures(label, programId) {
   const state = magicEdenProgramMonitor.programs[label];
   if (!state.bootstrapped) {
-    const latest = await tatumProgramRpc('getSignaturesForAddress', [
+    const latest = await magicEdenProgramRpc('getSignaturesForAddress', [
       programId, { limit: 1, commitment: 'confirmed' }
     ]);
     bootstrapProgramCursor(state, latest);
@@ -2520,7 +2523,7 @@ async function runMagicEdenProgramMonitor() {
         await scanMagicEdenProgramSignatures(label, programId);
       } catch (error) {
         magicEdenProgramMonitor.lastError = label + ' signatures: ' + error.message;
-        console.warn('Tatum Magic Eden program signature scan failed:', label, error.status || 'network', error.message);
+        console.warn('QuickNode Magic Eden program signature scan failed:', label, error.status || 'network', error.message);
       }
       await waitForProgramScan(450);
     }
@@ -2568,7 +2571,7 @@ async function runMagicEdenProgramMonitor() {
           magicEdenProgramMonitor.requeuedTransactions++;
           failedThisCycle++;
           magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
-          console.warn('Tatum Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry; other eligible signatures will continue)');
+          console.warn('QuickNode Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry; other eligible signatures will continue)');
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
         saveMagicEdenProgramMonitorState();
@@ -2595,7 +2598,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
   res.json({
     success: true,
     enabled: magicEdenProgramMonitor.enabled,
-    provider: 'Tatum Solana Mainnet RPC',
+    provider: 'QuickNode Solana RPC',
     mode: 'read-only on-chain discovery; only exact Magic Eden token-activity matches are added to the Magic Eden sales feed',
     programs: MAGIC_EDEN_PROGRAMS,
     intervalMs: PROGRAM_SCAN_INTERVAL_MS,
@@ -2629,10 +2632,10 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   if (magicEdenProgramMonitor.enabled) {
-    console.log('Tatum M2/MMM monitor enabled (feed promotion requires exact Magic Eden token-activity match).');
+    console.log('QuickNode M2/MMM monitor enabled (feed promotion requires exact Magic Eden token-activity match).');
     setTimeout(runMagicEdenProgramMonitor, 8000).unref?.();
   } else {
-    console.log('Tatum M2/MMM diagnostic monitor disabled: TATUM_MAINNET_API_KEY missing.');
+    console.log('QuickNode M2/MMM diagnostic monitor disabled: QUICKNODE_RPC_URL missing.');
   }
   console.log('Sales feed: Magic Eden collection activity plus M2/MMM on-chain sales only after exact token-activity signature match.');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
