@@ -602,7 +602,7 @@ function setupAppTabs(){
 
  $('revealRefresh').addEventListener('click',loadRevealWatches);
  $('revealWatchForm').addEventListener('submit',addRevealWatch);
- $('walletActivityRefresh').addEventListener('click',()=>{loadWalletActivity();loadWalletOutbids();});
+ $('walletActivityRefresh').addEventListener('click',()=>{loadWalletActivity(true);loadWalletOutbids(true);});
  panels.mints.appendChild(mintPanel);
  if(detail)panels.collections.appendChild(detail);
  if(toolbar)toolbar.remove();
@@ -729,7 +729,7 @@ function renderWalletActivity(all,cached=false){
   return '<article class="sale"><div style="min-width:0;flex:1"><b>'+escapeHtml(item.marketplace)+' · NFT '+escapeHtml(item.direction)+'</b><div class="muted">'+escapeHtml(item.walletLabel)+' · '+escapeHtml(when)+'</div><div style="font-weight:700;margin-top:4px">'+escapeHtml(item.name||'Solana NFT')+'</div><a target="_blank" rel="noopener noreferrer" href="'+escapeHtml(href)+'" style="color:var(--cyan);font-size:11px">Open on '+escapeHtml(item.marketplace)+' ↗</a></div><div style="text-align:right;white-space:nowrap"><b>'+priceText+'</b><div class="muted">Confirmed</div></div></article>';
  }).join(''):'<div class="empty">No recent Magic Eden or Tensor NFT marketplace trades detected for these wallets.</div>';
 }
-async function loadWalletActivity(){
+async function loadWalletActivity(force=false){
  if(walletActivityBusy)return;
  walletActivityBusy=true;
  const status=$('walletActivityStatus'),results=$('walletActivityResults');
@@ -742,7 +742,7 @@ async function loadWalletActivity(){
  if(!shownCached){status.textContent='Refreshing marketplace trades…';results.innerHTML='<div class="empty">Loading recent wallet trades…</div>';}
  try{
   const responses=await Promise.all(TRACKED_WALLETS.map(async wallet=>{
-   const response=await fetch('/api/wallet/activity?address='+encodeURIComponent(wallet.address));
+   const response=await fetch('/api/wallet/activity?address='+encodeURIComponent(wallet.address)+(force?'&refresh=1':''),{cache:'no-store'});
    const data=await response.json();
    if(!response.ok||!data.success)throw new Error(wallet.label+': '+(data.error||'Marketplace activity unavailable'));
    return {wallet,data};
@@ -775,7 +775,7 @@ function renderWalletOutbids(all,unmatched=0,cached=false){
  }).join(''):'<div class="empty">No currently outbid Magic Eden NFT bids detected for these wallets.</div>';
  if(unmatched)results.innerHTML+='<div class="empty">'+unmatched+' collection-level or unmatched bids could not be checked against an individual NFT offer.</div>';
 }
-async function loadWalletOutbids(){
+async function loadWalletOutbids(force=false){
  if(walletOutbidBusy)return;
  walletOutbidBusy=true;
  const status=$('walletOutbidStatus'),results=$('walletOutbidResults');
@@ -785,7 +785,7 @@ async function loadWalletOutbids(){
  if(!shownCached){status.textContent='Refreshing bid status…';results.innerHTML='<div class="empty">Loading saved bid status…</div>';}
  try{
   const responses=await Promise.all(TRACKED_WALLETS.map(async wallet=>{
-   const response=await fetch('/api/wallet/outbids?address='+encodeURIComponent(wallet.address),{cache:'no-store'});
+   const response=await fetch('/api/wallet/outbids?address='+encodeURIComponent(wallet.address)+(force?'&refresh=1':''),{cache:'no-store'});
    const data=await response.json();
    if(!response.ok||!data.success)throw new Error(wallet.label+': '+(data.error||'Outbid lookup unavailable'));
    return {wallet,data};
