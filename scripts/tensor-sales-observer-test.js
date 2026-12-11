@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { createTensorSalesObserver, decodeTensorTransaction, PROGRAMS } = require('../tensor-sales-observer');
 
-assert.equal(PROGRAMS.length, 2);
+assert.equal(PROGRAMS.length, 3); // TCOMP, Tensor AMM, and legacy Tensor Swap subscriptions
 assert.deepEqual(decodeTensorTransaction(null, 'sig'), []);
 assert.deepEqual(decodeTensorTransaction({ meta: { err: { InstructionError: [0, 'failed'] } } }, 'sig'), []);
 assert.deepEqual(decodeTensorTransaction({

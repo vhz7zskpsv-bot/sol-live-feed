@@ -10,6 +10,7 @@ const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureR
 const { createPriorityRequestScheduler } = require('./magiceden-request-scheduler');
 const { recordCollectionCooldownSkip } = require('./magiceden-collection-cooldown');
 const { createTensorSalesObserver } = require('./tensor-sales-observer');
+const { createArbitragePaperEngine } = require('./arbitrage-paper-engine');
 
 const app = express();
 const server = http.createServer(app);
@@ -52,6 +53,11 @@ const tensorSalesObserver = createTensorSalesObserver({
     return { name: pickText(token.name, token.title, token.metadata?.name, token.json?.name, token.content?.metadata?.name) };
   }
 });
+const arbitragePaperEngine = createArbitragePaperEngine({
+  // QuickNode is the verified WebSocket provider for this project.
+  providers: [{ name: 'QuickNode', url: QUICKNODE_RPC_URL }]
+});
+
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 const magicEdenScheduler = createPriorityRequestScheduler({ minIntervalMs: 1000, maxIntervalMs: 5000 });
 // One shared paced lane: hot activity scans outrank directory backfill. A 429
@@ -1779,6 +1785,11 @@ app.get('/api/market/tensor-sales', (req, res) => {
   });
 });
 
+app.get('/api/arbitrage/paper', (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json(arbitragePaperEngine.snapshot());
+});
+
 app.get('/api/market/directory', async (req, res) => {
   try {
     loadMagicEdenScannerState();
@@ -2759,6 +2770,8 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   tensorSalesObserver.start();
+  arbitragePaperEngine.start();
+  console.log('NFT arbitrage paper engine:', arbitragePaperEngine.snapshot().status.enabled ? 'event-driven account subscriptions enabled (no initial scan)' : 'disabled: configure an RPC WebSocket provider');
   console.log('Tensor Marketplace + AMM observer:', tensorSalesObserver.getStatus().enabled ? 'enabled with configured RPC WebSocket providers' : 'disabled: configure ALCHEMY_SOLANA_RPC_URL and/or QUICKNODE_RPC_URL');
   if (magicEdenProgramMonitor.enabled) {
     console.log('Magic Eden M2/MMM monitor enabled in parallel (M2 → QuickNode; MMM → Alchemy; cross-fallback; exact Magic Eden token-activity match required).');
