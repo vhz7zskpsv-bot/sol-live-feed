@@ -2320,7 +2320,7 @@ app.get('/api/wallet/activity', async (req, res) => {
     return res.status(400).json({ success:false, error:'Invalid Solana wallet address' });
   }
   const cached = walletMarketplaceActivityCache.get(address);
-  if (cached && Date.now() - cached.at < 30000) {
+  if (cached && Date.now() - cached.at < 30000 && req.query.refresh !== '1') {
     res.set('Cache-Control','no-store');
     return res.json({ ...cached.data, cached:true, refreshing:false });
   }
@@ -2423,7 +2423,7 @@ app.get('/api/wallet/outbids', async (req, res) => {
     return res.status(400).json({ success:false, error:'Invalid Solana wallet address' });
   }
   const cached = walletOutbidCache.get(address);
-  if (cached && Date.now() - cached.at < 60000) {
+  if (cached && Date.now() - cached.at < 60000 && req.query.refresh !== '1') {
     res.set('Cache-Control','no-store');
     return res.json({ ...cached.data, cached:true, refreshing:false });
   }
