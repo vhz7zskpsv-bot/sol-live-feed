@@ -9,6 +9,7 @@ const { createQuickNodeClient } = require('./quicknode-client');
 const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor, findNextEligibleProgramQueueIndex, getProgramQueueMetrics } = require('./magiceden-program-cursor');
 const { createPriorityRequestScheduler } = require('./magiceden-request-scheduler');
 const { recordCollectionCooldownSkip } = require('./magiceden-collection-cooldown');
+const { createTensorSalesObserver } = require('./tensor-sales-observer');
 
 const app = express();
 const server = http.createServer(app);
@@ -23,6 +24,34 @@ const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
 const ALCHEMY_SOLANA_RPC_URL = process.env.ALCHEMY_SOLANA_RPC_URL || (process.env.ALCHEMY_API_KEY ? 'https://solana-mainnet.g.alchemy.com/v2/' + process.env.ALCHEMY_API_KEY : null);
 const quicknodeClient = createQuickNodeClient({ url: QUICKNODE_RPC_URL, minIntervalMs: 550 });
 const alchemyClient = createQuickNodeClient({ url: ALCHEMY_SOLANA_RPC_URL, minIntervalMs: 500 });
+
+const tensorSalesObserver = createTensorSalesObserver({
+  providers: [
+    { name: 'Alchemy', url: ALCHEMY_SOLANA_RPC_URL },
+    { name: 'QuickNode', url: QUICKNODE_RPC_URL }
+  ],
+  rpc: async (method, params) => {
+    const providers = [
+      { name: 'Alchemy', configured: Boolean(ALCHEMY_SOLANA_RPC_URL), request: (m, p) => alchemyClient.request(m, p) },
+      { name: 'QuickNode', configured: Boolean(QUICKNODE_RPC_URL), request: (m, p) => quicknodeClient.request(m, p) }
+    ].filter(provider => provider.configured);
+    let lastError;
+    for (let i = 0; i < providers.length; i++) {
+      try { return await providers[i].request(method, params); }
+      catch (error) {
+        lastError = error;
+        if (i === providers.length - 1 || !isRetryableRpcError(error)) throw error;
+        console.warn('Tensor RPC provider fallback:', providers[i].name, 'to', providers[i + 1].name, error.message);
+      }
+    }
+    throw lastError || new Error('No Tensor RPC provider configured');
+  },
+  enrichMint: async mint => {
+    const payload = await magicEdenGet('/tokens/' + encodeURIComponent(mint), {}, { priority: 2 });
+    const token = payload?.token || payload?.nft || payload?.item || payload || {};
+    return { name: pickText(token.name, token.title, token.metadata?.name, token.json?.name, token.content?.metadata?.name) };
+  }
+});
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 const magicEdenScheduler = createPriorityRequestScheduler({ minIntervalMs: 1000, maxIntervalMs: 5000 });
 // One shared paced lane: hot activity scans outrank directory backfill. A 429
@@ -1736,6 +1765,18 @@ app.get('/api/bitquery/test', async (req, res) => {
   }
 });
 
+app.get('/api/market/tensor-sales', (req, res) => {
+  const minutes = Math.min(1440, Math.max(1, Number(req.query.minutes) || 15));
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json({
+    success: true,
+    source: 'Tensor Marketplace + Tensor AMM confirmed on-chain transaction events',
+    minutes,
+    sales: tensorSalesObserver.getSales(minutes),
+    status: tensorSalesObserver.getStatus()
+  });
+});
+
 app.get('/api/market/directory', async (req, res) => {
   try {
     loadMagicEdenScannerState();
@@ -2671,6 +2712,8 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
+  tensorSalesObserver.start();
+  console.log('Tensor Marketplace + AMM observer:', tensorSalesObserver.getStatus().enabled ? 'enabled with configured RPC WebSocket providers' : 'disabled: configure ALCHEMY_SOLANA_RPC_URL and/or QUICKNODE_RPC_URL');
   if (magicEdenProgramMonitor.enabled) {
     console.log('Magic Eden M2/MMM monitor enabled in parallel (M2 → QuickNode; MMM → Alchemy; cross-fallback; exact Magic Eden token-activity match required).');
     setTimeout(runMagicEdenProgramMonitor, 8000).unref?.();
