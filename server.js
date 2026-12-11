@@ -2213,6 +2213,105 @@ const TENSOR_MARKETPLACE_PROGRAMS = new Set([
   'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg'
 ]);
 
+const walletMarketplaceActivityPending = new Map();
+const walletMarketplaceActivityErrors = new Map();
+
+async function refreshWalletMarketplaceActivity(address) {
+  const signatures = await solanaPublicRpc('getSignaturesForAddress', [
+    address, { limit:3, commitment:'confirmed' }
+  ]);
+  const signatureRows = Array.isArray(signatures) ? signatures : [];
+  const checked = await Promise.all(signatureRows.map(async item => {
+    try {
+      const tx = await solanaPublicRpc('getTransaction', [
+        item.signature,
+        { encoding:'jsonParsed', commitment:'confirmed', maxSupportedTransactionVersion:0 }
+      ]);
+      if (!tx || tx.meta?.err) return null;
+      const message = tx.transaction?.message || {};
+      const keys = (message.accountKeys || []).map(key =>
+        typeof key === 'string' ? key : (key.pubkey || key.toString())
+      );
+      const instructions = [
+        ...(message.instructions || []),
+        ...((tx.meta?.innerInstructions || []).flatMap(group => group.instructions || []))
+      ];
+      const invoked = new Set(instructions.map(ix =>
+        ix.programId || keys[ix.programIdIndex] || ''
+      ));
+      const activities = [];
+      const addActivity = (marketplace, mint, direction) => {
+        if (!mint || !['bought','sold'].includes(direction)) return;
+        const marketplaceUrl = marketplace === 'Tensor'
+          ? 'https://www.tensor.trade/item/' + encodeURIComponent(mint)
+          : 'https://magiceden.io/item-details/' + encodeURIComponent(mint);
+        activities.push({
+          signature:item.signature, blockTime:tx.blockTime || item.blockTime || null,
+          status:'Confirmed', marketplace, mint, direction,
+          activity:marketplace + ' NFT ' + direction,
+          marketplaceUrl
+        });
+      };
+
+      for (const [label, programId] of Object.entries(MAGIC_EDEN_PROGRAMS)) {
+        if (!invoked.has(programId)) continue;
+        const inspected = inspectProgramTransaction(tx, programId, item.signature);
+        if (!['sale_candidate_unverified','purchase_transfer_candidate_unverified'].includes(inspected.classification) ||
+            !inspected.paymentEvidence) continue;
+        for (const transfer of (inspected.nftTransfers || [])) {
+          if (transfer.to === address) addActivity('Magic Eden', transfer.mint, 'bought');
+          if (transfer.from === address) addActivity('Magic Eden', transfer.mint, 'sold');
+        }
+      }
+
+      if ([...invoked].some(programId => TENSOR_MARKETPLACE_PROGRAMS.has(programId))) {
+        const before = new Map(), after = new Map();
+        for (const balance of (tx.meta?.preTokenBalances || [])) {
+          if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
+          before.set(balance.mint + '|' + balance.owner, Number(balance.uiTokenAmount?.amount || 0));
+        }
+        for (const balance of (tx.meta?.postTokenBalances || [])) {
+          if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
+          after.set(balance.mint + '|' + balance.owner, Number(balance.uiTokenAmount?.amount || 0));
+        }
+        const mints = new Set([...before.keys(), ...after.keys()].map(key => key.split('|')[0]));
+        const preLamports = tx.meta?.preBalances || [], postLamports = tx.meta?.postBalances || [];
+        const walletIndex = keys.indexOf(address);
+        const solMoved = walletIndex >= 0 &&
+          Math.abs(Number(postLamports[walletIndex] || 0) - Number(preLamports[walletIndex] || 0)) >
+            Number(tx.meta?.fee || 0) + 1000;
+        const tokenPaymentMoved = (tx.meta?.preTokenBalances || []).some(balance =>
+          Number(balance.uiTokenAmount?.decimals) > 0 && balance.owner === address &&
+          (tx.meta?.postTokenBalances || []).some(next =>
+            next.mint === balance.mint && next.owner === address &&
+            next.uiTokenAmount?.amount !== balance.uiTokenAmount?.amount
+          )
+        );
+        if (solMoved || tokenPaymentMoved) {
+          for (const mint of mints) {
+            const beforeWallet = before.get(mint + '|' + address) || 0;
+            const afterWallet = after.get(mint + '|' + address) || 0;
+            if (beforeWallet === afterWallet) continue;
+            addActivity('Tensor', mint, afterWallet > beforeWallet ? 'bought' : 'sold');
+          }
+        }
+      }
+      return activities;
+    } catch (error) {
+      console.warn('Wallet marketplace transaction lookup unavailable:', item.signature, error.message);
+      return null;
+    }
+  }));
+  const detectedActivities = checked.flat().filter(Boolean)
+    .sort((a,b) => Number(b.blockTime || 0) - Number(a.blockTime || 0));
+  const activities = await Promise.all(detectedActivities.map(enrichWalletMarketplaceTrade));
+  return {
+    success:true, address, source:'Magic Eden M2/MMM + Tensor marketplace transaction decoding',
+    scannedSignatures:signatureRows.length, activities,
+    note:'Only detected marketplace NFT trades are shown. Generic transfers and non-marketplace wallet transactions are excluded; some escrow, bundled, compressed and program-mediated trades may not be decoded.'
+  };
+}
+
 app.get('/api/wallet/activity', async (req, res) => {
   const address = String(req.query.address || '').trim();
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
@@ -2220,120 +2319,102 @@ app.get('/api/wallet/activity', async (req, res) => {
   }
   const cached = walletMarketplaceActivityCache.get(address);
   if (cached && Date.now() - cached.at < 30000) {
-    res.set('Cache-Control','private, max-age=30');
-    return res.json({ ...cached.data, cached:true });
+    res.set('Cache-Control','no-store');
+    return res.json({ ...cached.data, cached:true, refreshing:false });
   }
-  try {
-    const signatures = await solanaPublicRpc('getSignaturesForAddress', [
-      address, { limit:3, commitment:'confirmed' }
-    ]);
-    const signatureRows = Array.isArray(signatures) ? signatures : [];
-    const checked = await Promise.all(signatureRows.map(async item => {
-      try {
-        const tx = await solanaPublicRpc('getTransaction', [
-          item.signature,
-          { encoding:'jsonParsed', commitment:'confirmed', maxSupportedTransactionVersion:0 }
-        ]);
-        if (!tx || tx.meta?.err) return null;
-        const message = tx.transaction?.message || {};
-        const keys = (message.accountKeys || []).map(key =>
-          typeof key === 'string' ? key : (key.pubkey || key.toString())
-        );
-        const instructions = [
-          ...(message.instructions || []),
-          ...((tx.meta?.innerInstructions || []).flatMap(group => group.instructions || []))
-        ];
-        const invoked = new Set(instructions.map(ix =>
-          ix.programId || keys[ix.programIdIndex] || ''
-        ));
-        const activities = [];
-        const addActivity = (marketplace, mint, direction) => {
-          if (!mint || !['bought','sold'].includes(direction)) return;
-          const marketplaceUrl = marketplace === 'Tensor'
-            ? 'https://www.tensor.trade/item/' + encodeURIComponent(mint)
-            : 'https://magiceden.io/item-details/' + encodeURIComponent(mint);
-          activities.push({
-            signature:item.signature, blockTime:tx.blockTime || item.blockTime || null,
-            status:'Confirmed', marketplace, mint, direction,
-            activity:marketplace + ' NFT ' + direction,
-            marketplaceUrl
-          });
-        };
-
-        // Magic Eden M2 / MMM: require a recognized sale instruction, an NFT
-        // ownership transfer involving this wallet, and payment evidence.
-        for (const [label, programId] of Object.entries(MAGIC_EDEN_PROGRAMS)) {
-          if (!invoked.has(programId)) continue;
-          const inspected = inspectProgramTransaction(tx, programId, item.signature);
-          if (!['sale_candidate_unverified','purchase_transfer_candidate_unverified'].includes(inspected.classification) ||
-              !inspected.paymentEvidence) continue;
-          for (const transfer of (inspected.nftTransfers || [])) {
-            if (transfer.to === address) addActivity('Magic Eden', transfer.mint, 'bought');
-            if (transfer.from === address) addActivity('Magic Eden', transfer.mint, 'sold');
-          }
-        }
-
-        // Tensor: only show completed-looking marketplace executions where this
-        // wallet is a party to an NFT ownership change and payment also moved.
-        if ([...invoked].some(programId => TENSOR_MARKETPLACE_PROGRAMS.has(programId))) {
-          const before = new Map(), after = new Map();
-          for (const balance of (tx.meta?.preTokenBalances || [])) {
-            if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
-            before.set(balance.mint + '|' + balance.owner, Number(balance.uiTokenAmount?.amount || 0));
-          }
-          for (const balance of (tx.meta?.postTokenBalances || [])) {
-            if (Number(balance.uiTokenAmount?.decimals) !== 0 || !balance.mint || !balance.owner) continue;
-            after.set(balance.mint + '|' + balance.owner, Number(balance.uiTokenAmount?.amount || 0));
-          }
-          const mints = new Set([...before.keys(), ...after.keys()].map(key => key.split('|')[0]));
-          const preLamports = tx.meta?.preBalances || [], postLamports = tx.meta?.postBalances || [];
-          const walletIndex = keys.indexOf(address);
-          const solMoved = walletIndex >= 0 &&
-            Math.abs(Number(postLamports[walletIndex] || 0) - Number(preLamports[walletIndex] || 0)) >
-              Number(tx.meta?.fee || 0) + 1000;
-          const tokenPaymentMoved = (tx.meta?.preTokenBalances || []).some(balance =>
-            Number(balance.uiTokenAmount?.decimals) > 0 && balance.owner === address &&
-            (tx.meta?.postTokenBalances || []).some(next =>
-              next.mint === balance.mint && next.owner === address &&
-              next.uiTokenAmount?.amount !== balance.uiTokenAmount?.amount
-            )
-          );
-          if (solMoved || tokenPaymentMoved) {
-            for (const mint of mints) {
-              const beforeWallet = before.get(mint + '|' + address) || 0;
-              const afterWallet = after.get(mint + '|' + address) || 0;
-              if (beforeWallet === afterWallet) continue;
-              addActivity('Tensor', mint, afterWallet > beforeWallet ? 'bought' : 'sold');
-            }
-          }
-        }
-        return activities;
-      } catch (error) {
-        console.warn('Wallet marketplace transaction lookup unavailable:', item.signature, error.message);
-        return null;
-      }
-    }));
-    const detectedActivities = checked.flat().filter(Boolean)
-      .sort((a,b) => Number(b.blockTime || 0) - Number(a.blockTime || 0));
-    // Metadata/price enrichment is best-effort and never suppresses a detected trade.
-    const activities = await Promise.all(detectedActivities.map(enrichWalletMarketplaceTrade));
-    const data = {
-      success:true, address, source:'Magic Eden M2/MMM + Tensor marketplace transaction decoding',
-      scannedSignatures:signatureRows.length, activities,
-      note:'Only detected marketplace NFT trades are shown. Generic transfers and non-marketplace wallet transactions are excluded; some escrow, bundled, compressed and program-mediated trades may not be decoded.'
-    };
-    walletMarketplaceActivityCache.set(address, { at:Date.now(), data });
-    res.set('Cache-Control','private, max-age=30');
-    res.json(data);
-  } catch (error) {
-    console.error('Wallet marketplace activity lookup failed:', error.status || 'network', error.message);
-    res.status(error.status || 502).json({ success:false, error:'Marketplace activity temporarily unavailable' });
+  if (!walletMarketplaceActivityPending.has(address)) {
+    walletMarketplaceActivityErrors.delete(address);
+    const pending = refreshWalletMarketplaceActivity(address)
+      .then(data => {
+        walletMarketplaceActivityCache.set(address, { at:Date.now(), data });
+        walletMarketplaceActivityErrors.delete(address);
+      })
+      .catch(error => {
+        walletMarketplaceActivityErrors.set(address, error.message || 'RPC lookup failed');
+        console.error('Wallet marketplace activity lookup failed:', error.status || 'network', error.message);
+      })
+      .finally(() => walletMarketplaceActivityPending.delete(address));
+    walletMarketplaceActivityPending.set(address, pending);
   }
+  const refreshing = walletMarketplaceActivityPending.has(address);
+  const current = cached?.data || {
+    success:true, address, source:'Magic Eden M2/MMM + Tensor marketplace transaction decoding',
+    scannedSignatures:0, activities:[]
+  };
+  res.set('Cache-Control','no-store');
+  return res.json({
+    ...current, cached:Boolean(cached), stale:Boolean(cached), refreshing,
+    refreshError:walletMarketplaceActivityErrors.get(address) || null
+  });
 });
 
 // Read-only current outbid status for the three tracked wallets.
 // It compares each active wallet offer with the highest current offer on that NFT.
 const walletOutbidCache = new Map();
+const walletOutbidPending = new Map();
+const walletOutbidErrors = new Map();
+
+async function refreshWalletOutbids(address) {
+  const madePayload = await magicEdenGet('/wallets/' + encodeURIComponent(address) + '/offers_made',
+    { offset:0, limit:100, sort:'updatedAt', sort_direction:'desc' }, { priority:3 });
+  const made = rowsFromMagicEden(madePayload);
+  const active = made.filter(row => {
+    const state = String(row.status || row.state || row.orderStatus || '').toLowerCase();
+    if (state && !['active','open','valid','live','listed'].includes(state)) return false;
+    const expiry = timestampMillis(row.expiry ?? row.expiresAt ?? row.expires_at ??
+      row.expiration ?? row.expirationTime ?? row.endTime ?? row.end_time);
+    return expiry === null || expiry <= 0 || expiry > Date.now();
+  });
+  const perMint = new Map();
+  let unmatchedCollectionOffers = 0;
+  for (const offer of active) {
+    const mint = pickText(offer.tokenMint, offer.token_mint, offer.mint, offer.mintAddress,
+      offer.token?.mint, offer.token?.id, offer.nft?.mint, offer.nft?.id);
+    const ownBid = marketPriceSol(offer, 'offer');
+    if (!mint || ownBid === null) { unmatchedCollectionOffers++; continue; }
+    const prior = perMint.get(mint);
+    if (!prior || ownBid > prior.yourBid) perMint.set(mint, { offer, mint, yourBid:ownBid });
+  }
+  // Keep the read-only refresh bounded so three tracked wallets cannot occupy
+  // the shared Magic Eden request scheduler for minutes at a time.
+  const selectedBids = [...perMint.values()].slice(0,8);
+  const checks = await Promise.all(selectedBids.map(async own => {
+    try {
+      const payload = await magicEdenGet('/tokens/' + encodeURIComponent(own.mint) + '/offers_received',
+        { offset:0, limit:100, sort:'bidAmount', sort_direction:'desc' }, { priority:4 });
+      const offers = rowsFromMagicEden(payload).filter(row => offerIsEligible(row, own.mint));
+      const competitors = offers.map(row => ({
+        price:marketPriceSol(row,'offer'),
+        bidder:pickText(row.buyer, row.buyerAddress, row.bidder, row.bidderAddress, row.maker)
+      })).filter(x => x.price !== null && x.bidder !== address)
+        .sort((a,b) => b.price-a.price);
+      const best = competitors[0];
+      if (!best || best.price <= own.yourBid) return null;
+      const token = own.offer.token || own.offer.nft || {};
+      return {
+        marketplace:'Magic Eden', mint:own.mint,
+        name:pickText(token.name, token.title, own.offer.name, own.offer.title) || 'Solana NFT',
+        collectionName:pickText(own.offer.collectionName, own.offer.collection_name,
+          own.offer.collection?.name, own.offer.collectionSymbol, own.offer.collection_symbol),
+        yourBid:own.yourBid, highestBid:best.price, difference:best.price-own.yourBid,
+        outbidder:best.bidder, updatedAt:timestampMillis(own.offer.updatedAt ?? own.offer.updated_at ??
+          own.offer.createdAt ?? own.offer.created_at),
+        marketplaceUrl:'https://magiceden.io/item-details/'+encodeURIComponent(own.mint)
+      };
+    } catch (error) {
+      console.warn('Wallet outbid lookup failed for NFT:', own.mint, error.message);
+      return null;
+    }
+  }));
+  const outbids = checks.filter(Boolean).sort((a,b)=>Number(b.updatedAt||0)-Number(a.updatedAt||0));
+  return {
+    success:true, address, source:'Magic Eden wallet offers_made + token offers_received',
+    checkedBids:selectedBids.length, totalIndividualBids:perMint.size,
+    unmatchedCollectionOffers, outbids,
+    note:'Current outbid status only. Up to 8 most recently updated individual NFT bids are checked per wallet on each refresh; collection-level bids are not matched.'
+  };
+}
+
 app.get('/api/wallet/outbids', async (req, res) => {
   const address = String(req.query.address || '').trim();
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
@@ -2341,70 +2422,33 @@ app.get('/api/wallet/outbids', async (req, res) => {
   }
   const cached = walletOutbidCache.get(address);
   if (cached && Date.now() - cached.at < 60000) {
-    res.set('Cache-Control','private, max-age=60');
-    return res.json({ ...cached.data, cached:true });
+    res.set('Cache-Control','no-store');
+    return res.json({ ...cached.data, cached:true, refreshing:false });
   }
-  try {
-    const madePayload = await magicEdenGet('/wallets/' + encodeURIComponent(address) + '/offers_made',
-      { offset:0, limit:100, sort:'updatedAt', sort_direction:'desc' }, { priority:3 });
-    const made = rowsFromMagicEden(madePayload);
-    const active = made.filter(row => {
-      const state = String(row.status || row.state || row.orderStatus || '').toLowerCase();
-      if (state && !['active','open','valid','live','listed'].includes(state)) return false;
-      const expiry = timestampMillis(row.expiry ?? row.expiresAt ?? row.expires_at ??
-        row.expiration ?? row.expirationTime ?? row.endTime ?? row.end_time);
-      return expiry === null || expiry <= 0 || expiry > Date.now();
-    });
-    const perMint = new Map();
-    let unmatchedCollectionOffers = 0;
-    for (const offer of active) {
-      const mint = pickText(offer.tokenMint, offer.token_mint, offer.mint, offer.mintAddress,
-        offer.token?.mint, offer.token?.id, offer.nft?.mint, offer.nft?.id);
-      const ownBid = marketPriceSol(offer, 'offer');
-      if (!mint || ownBid === null) { unmatchedCollectionOffers++; continue; }
-      const prior = perMint.get(mint);
-      if (!prior || ownBid > prior.yourBid) perMint.set(mint, { offer, mint, yourBid:ownBid });
-    }
-    const checks = await Promise.all([...perMint.values()].slice(0,30).map(async own => {
-      try {
-        const payload = await magicEdenGet('/tokens/' + encodeURIComponent(own.mint) + '/offers_received',
-          { offset:0, limit:100, sort:'bidAmount', sort_direction:'desc' }, { priority:4 });
-        const offers = rowsFromMagicEden(payload).filter(row => offerIsEligible(row, own.mint));
-        const competitors = offers.map(row => ({
-          row, price:marketPriceSol(row,'offer'),
-          bidder:pickText(row.buyer, row.buyerAddress, row.bidder, row.bidderAddress, row.maker)
-        })).filter(x => x.price !== null && x.bidder !== address)
-          .sort((a,b) => b.price-a.price);
-        const best = competitors[0];
-        if (!best || best.price <= own.yourBid) return null;
-        const meta = await enrichWalletMarketplaceTrade({ marketplace:'Magic Eden', mint:own.mint });
-        const token = own.offer.token || own.offer.nft || {};
-        return {
-          marketplace:'Magic Eden', mint:own.mint, name:pickText(meta.name, token.name, token.title,
-            own.offer.name, own.offer.title) || 'Solana NFT',
-          collectionName:pickText(own.offer.collectionName, own.offer.collection_name,
-            own.offer.collection?.name, own.offer.collectionSymbol, own.offer.collection_symbol),
-          yourBid:own.yourBid, highestBid:best.price, difference:best.price-own.yourBid,
-          outbidder:best.bidder, updatedAt:timestampMillis(own.offer.updatedAt ?? own.offer.updated_at ??
-            own.offer.createdAt ?? own.offer.created_at),
-          marketplaceUrl:'https://magiceden.io/item-details/'+encodeURIComponent(own.mint)
-        };
-      } catch (error) {
-        console.warn('Wallet outbid lookup failed for NFT:', own.mint, error.message);
-        return null;
-      }
-    }));
-    const outbids = checks.filter(Boolean).sort((a,b)=>Number(b.updatedAt||0)-Number(a.updatedAt||0));
-    const data = { success:true, address, source:'Magic Eden wallet offers_made + token offers_received',
-      checkedBids:Math.min(perMint.size,30), unmatchedCollectionOffers, outbids,
-      note:'Current outbid status only; historical bid changes are not inferred.' };
-    walletOutbidCache.set(address,{at:Date.now(),data});
-    res.set('Cache-Control','private, max-age=60');
-    res.json(data);
-  } catch (error) {
-    console.error('Wallet outbid lookup failed:', error.status || 'network', error.message);
-    res.status(error.status || 502).json({ success:false, error:'Magic Eden outbid data temporarily unavailable' });
+  if (!walletOutbidPending.has(address)) {
+    walletOutbidErrors.delete(address);
+    const pending = refreshWalletOutbids(address)
+      .then(data => {
+        walletOutbidCache.set(address, { at:Date.now(), data });
+        walletOutbidErrors.delete(address);
+      })
+      .catch(error => {
+        walletOutbidErrors.set(address, error.message || 'Magic Eden lookup failed');
+        console.error('Wallet outbid lookup failed:', error.status || 'network', error.message);
+      })
+      .finally(() => walletOutbidPending.delete(address));
+    walletOutbidPending.set(address, pending);
   }
+  const refreshing = walletOutbidPending.has(address);
+  const current = cached?.data || {
+    success:true, address, source:'Magic Eden wallet offers_made + token offers_received',
+    checkedBids:0, totalIndividualBids:0, unmatchedCollectionOffers:0, outbids:[]
+  };
+  res.set('Cache-Control','no-store');
+  return res.json({
+    ...current, cached:Boolean(cached), stale:Boolean(cached), refreshing,
+    refreshError:walletOutbidErrors.get(address) || null
+  });
 });
 
 app.get('/api/config', (req, res) => {
@@ -2464,9 +2508,9 @@ const PROGRAM_MONITOR_STATE_FILE = process.env.PROGRAM_MONITOR_STATE_FILE || (SA
 // Keep the read-only M2/MMM observer close to the chain tip and drain its
 // signature queue continuously. The former 5 transactions / 120 seconds / program
 // could not keep up with marketplace activity and let the backlog age indefinitely.
-const PROGRAM_SCAN_INTERVAL_MS = 30000;
-const PROGRAM_SIGNATURE_PAGE_SIZE = 100;
-const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 20;
+const PROGRAM_SCAN_INTERVAL_MS = 5000;
+const PROGRAM_SIGNATURE_PAGE_SIZE = 20;
+const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 40;
 const magicEdenProgramMonitor = {
   enabled: Boolean(QUICKNODE_RPC_URL || ALCHEMY_SOLANA_RPC_URL), running: false, lastScanAt: null, lastError: null,
   scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
@@ -2648,7 +2692,7 @@ async function runMagicEdenProgramMonitor() {
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
         saveMagicEdenProgramMonitorState();
-        await waitForProgramScan(450);
+        // RPC clients already enforce provider-specific request pacing; an extra\n        // 450ms sleep here needlessly halves queue-drain throughput.
       }
       const queueMetrics = getProgramQueueMetrics(state.queue);
       console.info('Magic Eden program queue cycle:', {
