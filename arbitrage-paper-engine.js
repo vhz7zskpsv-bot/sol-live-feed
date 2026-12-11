@@ -4,15 +4,16 @@ const crypto = require('node:crypto');
 
 const PROGRAMS = {
   MAGIC_EDEN_M2: 'M2mx93ekt1fmXSVkTrUL9xVFHkmME8HTUi5Cyc5aF7K',
-  TENSOR_TCOMP: 'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp',
-  TENSOR_TSWAP: 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN'
+  TENSOR_TCOMP: 'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp'
 };
 const ZERO_KEY = '11111111111111111111111111111111';
-const TCOMP_LIST_STATE = Buffer.from([78, 242, 89, 138, 161, 221, 176, 75]);
 const ACCOUNT_DISCRIMINATORS = {
   M2_SELLER: crypto.createHash('sha256').update('account:SellerTradeState').digest().subarray(0, 8),
   M2_SELLER_V2: crypto.createHash('sha256').update('account:SellerTradeStateV2').digest().subarray(0, 8),
-  TSWAP_SINGLE_LISTING: crypto.createHash('sha256').update('account:SingleListing').digest().subarray(0, 8)
+  M2_BUYER: crypto.createHash('sha256').update('account:BuyerTradeState').digest().subarray(0, 8),
+  M2_BUYER_V2: crypto.createHash('sha256').update('account:BuyerTradeStateV2').digest().subarray(0, 8),
+  TCOMP_LIST: Buffer.from([78, 242, 89, 138, 161, 221, 176, 75]),
+  TCOMP_BID: crypto.createHash('sha256').update('account:BidState').digest().subarray(0, 8)
 };
 
 function encodeBase58(buffer) {
@@ -28,10 +29,6 @@ function encodeBase58(buffer) {
   let zeros = 0;
   while (zeros < buffer.length && buffer[zeros] === 0) zeros++;
   return '1'.repeat(zeros) + (encoded || '');
-}
-
-function key(buffer) {
-  return encodeBase58(buffer);
 }
 
 function websocketUrl(endpoint) {
@@ -55,41 +52,71 @@ function readI64(buffer, offset) {
   return buffer.readBigInt64LE(offset);
 }
 
-function parseM2Listing(buffer, version2) {
-  const minimum = version2 ? 225 : 193;
-  if (buffer.length < minimum) return null;
-  const expected = version2 ? ACCOUNT_DISCRIMINATORS.M2_SELLER_V2 : ACCOUNT_DISCRIMINATORS.M2_SELLER;
-  if (!buffer.subarray(0, 8).equals(expected)) return null;
-  const seller = key(buffer.subarray(40, 72));
-  const priceLamports = readU64(buffer, 104);
-  const mint = key(buffer.subarray(112, 144));
-  const expiry = Number(readI64(buffer, 185));
-  if (version2 && key(buffer.subarray(193, 225)) !== ZERO_KEY) return null;
-  if (!seller || !mint || !priceLamports || (expiry > 0 && expiry <= Math.floor(Date.now() / 1000))) return null;
-  return { venue: 'Magic Eden', protocol: 'M2', seller, mint, priceSol: Number(priceLamports) / 1e9, expiry };
+function validExpiry(expiry) {
+  return !expiry || expiry <= 0 || expiry > Math.floor(Date.now() / 1000);
 }
 
-function parseTSwapListing(buffer) {
-  if (buffer.length < 145 || !buffer.subarray(0, 8).equals(ACCOUNT_DISCRIMINATORS.TSWAP_SINGLE_LISTING)) return null;
-  const seller = key(buffer.subarray(8, 40));
-  const mint = key(buffer.subarray(40, 72));
-  const priceLamports = readU64(buffer, 72);
-  if (!seller || !mint || !priceLamports) return null;
-  return { venue: 'Tensor', protocol: 'TSWAP', seller, mint, priceSol: Number(priceLamports) / 1e9, expiry: 0 };
+function parseM2Listing(buffer, version2 = false) {
+  const minimum = version2 ? 225 : 193;
+  const discriminator = version2 ? ACCOUNT_DISCRIMINATORS.M2_SELLER_V2 : ACCOUNT_DISCRIMINATORS.M2_SELLER;
+  if (buffer.length < minimum || !buffer.subarray(0, 8).equals(discriminator)) return null;
+  const seller = encodeBase58(buffer.subarray(40, 72));
+  const priceLamports = readU64(buffer, 104);
+  const mint = encodeBase58(buffer.subarray(112, 144));
+  const expiry = Number(readI64(buffer, 185));
+  if (version2 && encodeBase58(buffer.subarray(193, 225)) !== ZERO_KEY) return null;
+  if (!priceLamports || !validExpiry(expiry)) return null;
+  return { venue: 'Magic Eden', protocol: 'M2', side: 'LISTING', seller, mint, priceSol: Number(priceLamports) / 1e9, expiry };
+}
+
+function parseM2Bid(buffer, version2 = false) {
+  const minimum = version2 ? 195 : 161;
+  const discriminator = version2 ? ACCOUNT_DISCRIMINATORS.M2_BUYER_V2 : ACCOUNT_DISCRIMINATORS.M2_BUYER;
+  if (buffer.length < minimum || !buffer.subarray(0, 8).equals(discriminator)) return null;
+  const buyer = encodeBase58(buffer.subarray(40, 72));
+  const priceLamports = readU64(buffer, 104);
+  const mint = encodeBase58(buffer.subarray(112, 144));
+  const expiry = Number(readI64(buffer, 153));
+  if (version2 && encodeBase58(buffer.subarray(163, 195)) !== ZERO_KEY) return null;
+  if (!priceLamports || !validExpiry(expiry)) return null;
+  return { venue: 'Magic Eden', protocol: 'M2', side: 'BID', buyer, mint, priceSol: Number(priceLamports) / 1e9, expiry };
 }
 
 function parseTcompListing(buffer) {
-  if (buffer.length < 83 || !buffer.subarray(0, 8).equals(TCOMP_LIST_STATE)) return null;
-  const seller = key(buffer.subarray(10, 42));
-  const mint = key(buffer.subarray(42, 74));
+  if (buffer.length < 92 || !buffer.subarray(0, 8).equals(ACCOUNT_DISCRIMINATORS.TCOMP_LIST)) return null;
+  const seller = encodeBase58(buffer.subarray(10, 42));
+  const mint = encodeBase58(buffer.subarray(42, 74));
   const amount = readU64(buffer, 74);
-  let offset = 82;
-  const currencyTag = buffer.readUInt8(offset++);
-  if (currencyTag === 1) return null; // only native SOL listings are paper-traded
+  const currencyTag = buffer.readUInt8(82);
+  if (currencyTag !== 0) return null; // currency=None is native SOL
+  const expiry = Number(readI64(buffer, 83));
+  const privateTakerTag = buffer.readUInt8(91);
+  if (privateTakerTag !== 0) return null; // private listings are not executable by everyone
+  if (!amount || !validExpiry(expiry)) return null;
+  return { venue: 'Tensor', protocol: 'TCOMP', side: 'LISTING', seller, mint, priceSol: Number(amount) / 1e9, expiry };
+}
+
+function parseTcompBid(buffer) {
+  // Tensor BidState: only asset-specific, unfiltered, public, native-SOL bids are matched.
+  if (buffer.length < 135 || !buffer.subarray(0, 8).equals(ACCOUNT_DISCRIMINATORS.TCOMP_BID)) return null;
+  const owner = encodeBase58(buffer.subarray(10, 42));
+  const targetType = buffer.readUInt8(74); // Target::AssetId = 0; collection whitelist bids are excluded
+  if (targetType !== 0) return null;
+  const mint = encodeBase58(buffer.subarray(75, 107));
+  const fieldTag = buffer.readUInt8(107);
+  if (fieldTag !== 0) return null; // no trait/name-filtered bids
+  const fieldIdTag = buffer.readUInt8(108);
+  if (fieldIdTag !== 0) return null;
+  const quantity = buffer.readUInt32LE(109);
+  const filledQuantity = buffer.readUInt32LE(113);
+  const amount = readU64(buffer, 117);
+  const currencyTag = buffer.readUInt8(125);
   if (currencyTag !== 0) return null;
-  const expiry = Number(readI64(buffer, offset));
-  if (!seller || !mint || !amount || (expiry > 0 && expiry <= Math.floor(Date.now() / 1000))) return null;
-  return { venue: 'Tensor', protocol: 'TCOMP', seller, mint, priceSol: Number(amount) / 1e9, expiry };
+  const expiry = Number(readI64(buffer, 126));
+  const privateTakerTag = buffer.readUInt8(134);
+  if (privateTakerTag !== 0 || filledQuantity >= quantity) return null;
+  if (!amount || !validExpiry(expiry)) return null;
+  return { venue: 'Tensor', protocol: 'TCOMP', side: 'BID', buyer: owner, mint, priceSol: Number(amount) / 1e9, expiry };
 }
 
 function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEvents = 100 } = {}) {
@@ -97,7 +124,8 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
   const sockets = new Map();
   const subscriptions = new Map();
   const listings = new Map();
-  const tradedMints = new Set();
+  const bids = new Map();
+  const paperedMints = new Set();
   const positions = [];
   const events = [];
   const latencySamples = [];
@@ -105,131 +133,121 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
   let startedAt = null;
   const status = {
     enabled: false, running: false, connectedProviders: [], subscriptions: {},
-    eventsReceived: 0, activeListingsObserved: 0, opportunities: 0, paperBuys: 0,
-    lastEventAt: null, lastError: null, avgPaperLatencyMs: null,
-    mode: 'PAPER_ONLY', discovery: 'WEBSOCKET_ACCOUNT_UPDATES_NO_INITIAL_SCAN',
-    note: 'Only listing account changes observed after startup are considered. Existing listings are not scanned.'
+    eventsReceived: 0, activeListingsObserved: 0, activeBidsObserved: 0,
+    opportunities: 0, paperBuys: 0, lastEventAt: null, lastError: null,
+    avgPaperLatencyMs: null, mode: 'PAPER_ONLY',
+    discovery: 'WEBSOCKET_LISTING_AND_ASSET_BID_ACCOUNT_UPDATES_NO_INITIAL_SCAN',
+    note: 'Only new account updates observed after startup are considered. No REST listing scan, no collection-wide bids, and no TSWAP decoder until its account layout is verified.'
   };
 
-  function addEvent(type, listing, extra = {}) {
-    events.unshift({ type, venue: listing?.venue || null, protocol: listing?.protocol || null,
-      mint: listing?.mint || null, priceSol: listing?.priceSol ?? null, at: new Date().toISOString(), ...extra });
+  function addEvent(type, item, extra = {}) {
+    events.unshift({ type, venue: item?.venue || null, protocol: item?.protocol || null,
+      mint: item?.mint || null, priceSol: item?.priceSol ?? null, at: new Date().toISOString(), ...extra });
     if (events.length > maxEvents) events.length = maxEvents;
   }
 
-  function getListingsForMint(mint) {
+  function liveItems(map, mint) {
     const now = Math.floor(Date.now() / 1000);
-    return [...listings.values()].filter(item => item.mint === mint && item.priceSol > 0 &&
-      (!item.expiry || item.expiry > now));
+    return [...map.values()].filter(item => item.mint === mint && item.priceSol > 0 && validExpiry(item.expiry) &&
+      (!item.expiry || item.expiry <= 0 || item.expiry > now));
   }
 
   function maybePaperBuy(mint, receivedAtNs, receivedAtIso) {
-    if (tradedMints.has(mint)) return;
-    const rows = getListingsForMint(mint);
-    const me = rows.filter(x => x.venue === 'Magic Eden');
-    const tensor = rows.filter(x => x.venue === 'Tensor');
-    if (!me.length || !tensor.length) return;
-
-    // Evaluate both directions across venues; same-venue listings cannot form an arbitrage pair.
+    if (paperedMints.has(mint)) return;
+    const mintListings = liveItems(listings, mint);
+    const mintBids = liveItems(bids, mint);
     const pairs = [];
-    for (const a of me) for (const b of tensor) {
-      if (a.priceSol < b.priceSol) pairs.push({ buy: a, sell: b });
-      else if (b.priceSol < a.priceSol) pairs.push({ buy: b, sell: a });
+    for (const listing of mintListings) for (const bid of mintBids) {
+      if (listing.venue === bid.venue) continue;
+      const estimatedBuyCost = listing.priceSol * 1.02;
+      const estimatedSellReturn = bid.priceSol * 0.98;
+      const estimatedNet = estimatedSellReturn - estimatedBuyCost;
+      if (estimatedNet > 0) pairs.push({ listing, bid, estimatedBuyCost, estimatedSellReturn, estimatedNet,
+        grossSpreadPct: ((bid.priceSol - listing.priceSol) / listing.priceSol) * 100 });
     }
-    const ranked = pairs.map(pair => {
-      const estimatedBuyCost = pair.buy.priceSol * 1.02;
-      const estimatedSellReturn = pair.sell.priceSol * 0.98;
-      return { ...pair, estimatedBuyCost, estimatedSellReturn,
-        estimatedNet: estimatedSellReturn - estimatedBuyCost,
-        grossSpreadPct: ((pair.sell.priceSol - pair.buy.priceSol) / pair.buy.priceSol) * 100 };
-    }).filter(pair => pair.estimatedNet > 0).sort((a, b) => b.estimatedNet - a.estimatedNet);
-    const best = ranked[0];
+    pairs.sort((a, b) => b.estimatedNet - a.estimatedNet);
+    const best = pairs[0];
     if (!best) return;
-    const cheapest = best.buy;
-    const expensive = best.sell;
-    const estimatedBuyCost = best.estimatedBuyCost;
-    const estimatedSellReturn = best.estimatedSellReturn;
-    const estimatedNet = best.estimatedNet;
-    const grossSpreadPct = best.grossSpreadPct;
 
-    // Conservative placeholder: 2% buy-side + 2% sell-side marketplace fees.
-    // Creator royalties and collection-specific fee differences are not included.
     const latencyMs = Number(process.hrtime.bigint() - receivedAtNs) / 1e6;
     latencySamples.push(latencyMs);
     if (latencySamples.length > 100) latencySamples.shift();
-    tradedMints.add(mint);
+    paperedMints.add(mint);
     status.opportunities++;
     status.paperBuys++;
     status.avgPaperLatencyMs = latencySamples.reduce((a, b) => a + b, 0) / latencySamples.length;
     const position = {
-      id: mint + ':' + Date.now(),
-      mint, name: mint,
-      status: 'PAPER_BUY_OPEN',
-      buyVenue: cheapest.venue, buyProtocol: cheapest.protocol, buyPriceSol: cheapest.priceSol,
-      sellVenue: expensive.venue, sellProtocol: expensive.protocol, expectedSellPriceSol: expensive.priceSol,
-      grossSpreadPct, estimatedBuyCostSol: estimatedBuyCost,
-      estimatedSellReturnSol: estimatedSellReturn, estimatedNetProfitSol: estimatedNet,
+      id: mint + ':' + Date.now(), mint, name: mint, status: 'PAPER_BUY_OPEN',
+      buyVenue: best.listing.venue, buyProtocol: best.listing.protocol, buyPriceSol: best.listing.priceSol,
+      sellVenue: best.bid.venue, sellProtocol: best.bid.protocol, expectedSellPriceSol: best.bid.priceSol,
+      grossSpreadPct: best.grossSpreadPct, estimatedBuyCostSol: best.estimatedBuyCost,
+      estimatedSellReturnSol: best.estimatedSellReturn, estimatedNetProfitSol: best.estimatedNet,
       feeAssumption: '2% buy + 2% sell; royalties excluded',
-      latencyMs, observedAt: receivedAtIso,
-      paperExecutedAt: new Date().toISOString(),
-      buyUrl: cheapest.venue === 'Magic Eden' ? 'https://magiceden.io/item-details/' + mint : 'https://www.tensor.trade/item/' + mint,
-      sellUrl: expensive.venue === 'Magic Eden' ? 'https://magiceden.io/item-details/' + mint : 'https://www.tensor.trade/item/' + mint
+      latencyMs, observedAt: receivedAtIso, paperExecutedAt: new Date().toISOString(),
+      buyUrl: best.listing.venue === 'Magic Eden' ? 'https://magiceden.io/item-details/' + mint : 'https://www.tensor.trade/item/' + mint,
+      sellUrl: best.bid.venue === 'Magic Eden' ? 'https://magiceden.io/item-details/' + mint : 'https://www.tensor.trade/item/' + mint
     };
     positions.unshift(position);
     if (positions.length > maxPositions) positions.length = maxPositions;
-    addEvent('PAPER_BUY', cheapest, { expectedSellVenue: expensive.venue, estimatedNetProfitSol: estimatedNet, latencyMs });
+    addEvent('PAPER_BUY', best.listing, { expectedSellVenue: best.bid.venue, expectedBidSol: best.bid.priceSol,
+      estimatedNetProfitSol: best.estimatedNet, latencyMs });
   }
 
-  function handleAccount(providerName, venue, accountId, account) {
+  function handleAccount(providerName, accountType, accountId, account) {
     const receivedAtNs = process.hrtime.bigint();
     const receivedAtIso = new Date().toISOString();
     status.eventsReceived++;
-    status.lastEventAt = new Date().toISOString();
-    const keyId = venue + ':' + accountId;
-    const lamports = Number(account?.lamports || 0);
-    if (!lamports || !Array.isArray(account?.data) || typeof account.data[0] !== 'string') {
-      const previous = listings.get(keyId);
-      listings.delete(keyId);
-      if (previous) addEvent('LISTING_REMOVED', previous);
+    status.lastEventAt = receivedAtIso;
+    const targetMap = accountType.endsWith('-bid') ? bids : listings;
+    const keyId = accountType + ':' + accountId;
+    if (!Number(account?.lamports || 0) || !Array.isArray(account?.data) || typeof account.data[0] !== 'string') {
+      const previous = targetMap.get(keyId);
+      targetMap.delete(keyId);
+      if (previous) addEvent(accountType.endsWith('-bid') ? 'BID_REMOVED' : 'LISTING_REMOVED', previous);
       status.activeListingsObserved = listings.size;
+      status.activeBidsObserved = bids.size;
       return;
     }
 
     let buffer;
     try { buffer = Buffer.from(account.data[0], 'base64'); } catch { return; }
-    let listing = null;
+    let item = null;
     try {
-      if (venue === 'Magic Eden') {
-        const version2 = buffer.length >= 225 && buffer.subarray(0, 8).equals(ACCOUNT_DISCRIMINATORS.M2_SELLER_V2);
-        listing = parseM2Listing(buffer, version2);
-      } else if (accountId.startsWith('tswap:')) listing = parseTSwapListing(buffer);
-      else listing = parseTcompListing(buffer);
+      switch (accountType) {
+        case 'm2-seller': item = parseM2Listing(buffer, false); break;
+        case 'm2-seller-v2': item = parseM2Listing(buffer, true); break;
+        case 'm2-buyer': item = parseM2Bid(buffer, false); break;
+        case 'm2-buyer-v2': item = parseM2Bid(buffer, true); break;
+        case 'tcomp-list': item = parseTcompListing(buffer); break;
+        case 'tcomp-bid': item = parseTcompBid(buffer); break;
+      }
     } catch (error) {
-      status.lastError = providerName + ' account decode: ' + error.message;
+      status.lastError = providerName + ' ' + accountType + ' decode: ' + error.message;
       return;
     }
 
-    if (!listing) {
-      const previous = listings.get(keyId);
+    if (!item) {
+      const previous = targetMap.get(keyId);
       if (previous) {
-        listings.delete(keyId);
-        addEvent('LISTING_REMOVED_OR_UNSUPPORTED', previous);
+        targetMap.delete(keyId);
+        addEvent(accountType.endsWith('-bid') ? 'BID_REMOVED_OR_UNSUPPORTED' : 'LISTING_REMOVED_OR_UNSUPPORTED', previous);
       }
       status.activeListingsObserved = listings.size;
+      status.activeBidsObserved = bids.size;
       return;
     }
-    listing.accountId = accountId;
-    listing.accountKey = accountId.split(':').slice(1).join(':');
-    listing.provider = providerName;
-    listing.updatedAt = new Date().toISOString();
-    const previous = listings.get(keyId);
-    // Reinsert updates at the end so the bounded cache evicts the least recently changed accounts.
-    listings.delete(keyId);
-    listings.set(keyId, listing);
-    if (listings.size > 25000) listings.delete(listings.keys().next().value);
+    item.accountId = accountId;
+    item.provider = providerName;
+    item.updatedAt = receivedAtIso;
+    const previous = targetMap.get(keyId);
+    targetMap.delete(keyId);
+    targetMap.set(keyId, item);
+    if (targetMap.size > 25000) targetMap.delete(targetMap.keys().next().value);
     status.activeListingsObserved = listings.size;
-    addEvent(previous ? 'LISTING_UPDATED' : 'LISTING_OBSERVED', listing);
-    maybePaperBuy(listing.mint, receivedAtNs, receivedAtIso);
+    status.activeBidsObserved = bids.size;
+    addEvent(previous ? (accountType.endsWith('-bid') ? 'BID_UPDATED' : 'LISTING_UPDATED') :
+      (accountType.endsWith('-bid') ? 'BID_OBSERVED' : 'LISTING_OBSERVED'), item);
+    maybePaperBuy(item.mint, receivedAtNs, receivedAtIso);
   }
 
   function connect(provider) {
@@ -242,18 +260,19 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
     const localSubs = [];
     ws.on('open', () => {
       status.connectedProviders = [...sockets.entries()].filter(([, socket]) => socket.readyState === WebSocket.OPEN).map(([name]) => name);
-      const subscribe = (programId, venue, accountType, discriminator) => {
+      const subscribe = (programId, accountType, discriminator) => {
         const id = 100 + localSubs.length;
-        localSubs.push({ id, venue, accountType });
-        ws.send(JSON.stringify({ jsonrpc: '2.0', id,
-          method: 'programSubscribe',
+        localSubs.push({ id, accountType });
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'programSubscribe',
           params: [programId, { commitment: 'confirmed', encoding: 'base64',
             filters: [{ memcmp: { offset: 0, bytes: encodeBase58(discriminator) } }] }] }));
       };
-      subscribe(PROGRAMS.MAGIC_EDEN_M2, 'Magic Eden', 'm2-seller', ACCOUNT_DISCRIMINATORS.M2_SELLER);
-      subscribe(PROGRAMS.MAGIC_EDEN_M2, 'Magic Eden', 'm2-seller-v2', ACCOUNT_DISCRIMINATORS.M2_SELLER_V2);
-      subscribe(PROGRAMS.TENSOR_TCOMP, 'Tensor', 'tcomp-list', TCOMP_LIST_STATE);
-      subscribe(PROGRAMS.TENSOR_TSWAP, 'Tensor', 'tswap-list', ACCOUNT_DISCRIMINATORS.TSWAP_SINGLE_LISTING);
+      subscribe(PROGRAMS.MAGIC_EDEN_M2, 'm2-seller', ACCOUNT_DISCRIMINATORS.M2_SELLER);
+      subscribe(PROGRAMS.MAGIC_EDEN_M2, 'm2-seller-v2', ACCOUNT_DISCRIMINATORS.M2_SELLER_V2);
+      subscribe(PROGRAMS.MAGIC_EDEN_M2, 'm2-buyer', ACCOUNT_DISCRIMINATORS.M2_BUYER);
+      subscribe(PROGRAMS.MAGIC_EDEN_M2, 'm2-buyer-v2', ACCOUNT_DISCRIMINATORS.M2_BUYER_V2);
+      subscribe(PROGRAMS.TENSOR_TCOMP, 'tcomp-list', ACCOUNT_DISCRIMINATORS.TCOMP_LIST);
+      subscribe(PROGRAMS.TENSOR_TCOMP, 'tcomp-bid', ACCOUNT_DISCRIMINATORS.TCOMP_BID);
       status.subscriptions[provider.name] = localSubs.map(x => x.accountType);
     });
     ws.on('message', raw => {
@@ -271,9 +290,7 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
       const account = result?.value;
       const accountKey = result?.pubkey;
       if (!accountKey || !account) return;
-      const venueKey = sub.accountType === 'tswap-list' ? 'tswap:' + accountKey :
-        sub.accountType === 'tcomp-list' ? 'tcomp:' + accountKey : 'm2:' + accountKey;
-      handleAccount(provider.name, sub.venue, venueKey, account);
+      handleAccount(provider.name, sub.accountType, accountKey, account);
     });
     ws.on('error', error => { status.lastError = provider.name + ' WebSocket: ' + error.message; });
     ws.on('close', () => {
@@ -320,4 +337,7 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
   return { start, stop, snapshot };
 }
 
-module.exports = { createArbitragePaperEngine, parseM2Listing, parseTSwapListing, parseTcompListing, PROGRAMS };
+module.exports = {
+  createArbitragePaperEngine, parseM2Listing, parseM2Bid,
+  parseTcompListing, parseTcompBid, PROGRAMS
+};
