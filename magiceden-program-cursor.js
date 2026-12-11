@@ -62,6 +62,17 @@ function findNextEligibleProgramQueueIndex(queue, now = Date.now()) {
   return queue.findIndex(item => !item?.nextAttemptAt || Number(item.nextAttemptAt) <= now);
 }
 
+// Prefer the newest eligible signatures so live sales are not stuck behind
+// historical backfill. Older and retry-delayed signatures remain durable.
+function findNewestEligibleProgramQueueIndex(queue, now = Date.now()) {
+  if (!Array.isArray(queue)) return -1;
+  for (let index = queue.length - 1; index >= 0; index--) {
+    const item = queue[index];
+    if (!item?.nextAttemptAt || Number(item.nextAttemptAt) <= now) return index;
+  }
+  return -1;
+}
+
 function getProgramQueueMetrics(queue, now = Date.now()) {
   const items = Array.isArray(queue) ? queue : [];
   const oldest = items.reduce((found, item) => {
@@ -94,5 +105,6 @@ module.exports = {
   appendProgramSignaturePage,
   commitProgramCursor,
   findNextEligibleProgramQueueIndex,
+  findNewestEligibleProgramQueueIndex,
   getProgramQueueMetrics
 };
