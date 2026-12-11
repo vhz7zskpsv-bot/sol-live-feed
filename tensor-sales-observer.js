@@ -8,7 +8,7 @@ const PROGRAMS = [
   { name: 'Tensor AMM', id: 'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg' },
   { name: 'Tensor Swap', id: 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN' }
 ];
-const TCOMP_NOOP = crypto.createHash('sha256').update('global:tcomp_noop').digest().subarray(0, 8);
+const TCOMP_EVENT = crypto.createHash('sha256').update('event:TcompEvent').digest().subarray(0, 8);
 const TAMM_NOOP = crypto.createHash('sha256').update('global:tamm_noop').digest().subarray(0, 8);
 const TSWAP_BUY_SELL_EVENT = crypto.createHash('sha256').update('event:BuySellEvent').digest().subarray(0, 8);
 
@@ -38,8 +38,9 @@ function encodeBase58(buffer) {
 }
 function decodeTcompEvent(data) {
   try {
-    const raw = decodeBase58(data);
-    if (raw.length < 9 || !raw.subarray(0, 8).equals(TCOMP_NOOP) || raw.readUInt8(8) !== 1) return null;
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, 'base64');
+    // Anchor emits TcompEvent through sol_log_data: discriminator + enum variant + TakeEvent.
+    if (raw.length < 9 || !raw.subarray(0, 8).equals(TCOMP_EVENT) || raw.readUInt8(8) !== 1) return null;
     let offset = 9;
     const taker = encodeBase58(raw.subarray(offset, offset + 32)); offset += 32;
     const bidTag = raw.readUInt8(offset++); let bidId = null;
@@ -107,22 +108,27 @@ function decodeTensorTransaction(tx, signature) {
   if (!tx || tx.meta?.err) return [];
   const instructions = getTransactionInstructions(tx);
   const events = [];
-  // Tensor Swap emits BuySellEvent as Anchor Program data in transaction logs.
-  // The event belongs to TSWAP, not the TAMM program instruction data.
-  const swapEventLine = (tx.meta?.logMessages || []).find(line => line.startsWith('Program data: '));
-  if (swapEventLine) {
-    try {
-      const rawEvent = Buffer.from(swapEventLine.slice('Program data: '.length), 'base64');
-      if (rawEvent.length >= 40 && rawEvent.subarray(0, 8).equals(TSWAP_BUY_SELL_EVENT)) {
-        const currentPriceLamports = Number(rawEvent.readBigUInt64LE(8));
-        const mintDeltas = getMintDeltas(tx);
-        if (currentPriceLamports > 0 && mintDeltas.length === 1) {
-          events.push({ marketplace: 'Tensor Swap', mint: mintDeltas[0].mint,
-            price: currentPriceLamports / 1e9, priceCurrency: 'SOL',
-            quantity: Math.max(1, Math.abs(mintDeltas[0].delta)), signature });
-        }
+  // Anchor events are emitted in Program data log lines, not instruction data.
+  // A transaction can contain several such events; inspect every one.
+  for (const line of (tx.meta?.logMessages || [])) {
+    if (!line.startsWith('Program data: ')) continue;
+    let rawEvent;
+    try { rawEvent = Buffer.from(line.slice('Program data: '.length), 'base64'); } catch { continue; }
+    const mintDeltas = getMintDeltas(tx);
+    if (rawEvent.length > 9 && rawEvent.subarray(0, 8).equals(TCOMP_EVENT)) {
+      const event = decodeTcompEvent(rawEvent);
+      if (event && !event.currency) {
+        events.push({ marketplace: 'Tensor Marketplace', mint: event.assetId,
+          price: event.amountLamports / 1e9 / event.quantity, priceCurrency: 'SOL',
+          quantity: event.quantity, signature });
       }
-    } catch {}
+    }
+    if (rawEvent.length >= 40 && rawEvent.subarray(0, 8).equals(TSWAP_BUY_SELL_EVENT) && mintDeltas.length === 1) {
+      const currentPriceLamports = Number(rawEvent.readBigUInt64LE(8));
+      if (currentPriceLamports > 0) events.push({ marketplace: 'Tensor Swap', mint: mintDeltas[0].mint,
+        price: currentPriceLamports / 1e9, priceCurrency: 'SOL',
+        quantity: Math.max(1, Math.abs(mintDeltas[0].delta)), signature });
+    }
   }
   for (const ix of instructions) {
     if (ix.programId === PROGRAMS[0].id && typeof ix.data === 'string') {
