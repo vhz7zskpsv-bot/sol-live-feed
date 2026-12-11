@@ -750,9 +750,14 @@ async function loadWalletActivity(){
   const all=[];
   for(const {wallet,data} of responses)for(const item of (data.activities||[]))all.push({...item,walletLabel:wallet.label});
   all.sort((a,b)=>Number(b.blockTime||0)-Number(a.blockTime||0));
-  renderWalletActivity(all,false);
+  const stillRefreshing=responses.some(({data})=>data.refreshing);
+  const refreshFailed=responses.some(({data})=>Boolean(data.refreshError));
+  renderWalletActivity(all,responses.every(({data})=>data.cached));
+  if(stillRefreshing)$('walletActivityStatus').textContent+=' · updating live data…';
+  else if(refreshFailed)$('walletActivityStatus').textContent+=' · refresh failed';
   try{localStorage.setItem(cacheKey,JSON.stringify({savedAt:Date.now(),items:all}));}catch{}
-  walletActivityLoaded=true;
+  walletActivityLoaded=!stillRefreshing;
+  if(stillRefreshing)setTimeout(()=>{if(document.querySelector('[data-app-tab="wallets"].active'))loadWalletActivity();},5000);
  }catch(error){
   if(shownCached){status.textContent='Showing saved trades · refresh failed';}
   else{status.textContent='Marketplace activity unavailable';results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
@@ -789,9 +794,14 @@ async function loadWalletOutbids(){
   let unmatched=0;
   for(const {wallet,data} of responses){unmatched+=Number(data.unmatchedCollectionOffers||0);for(const item of (data.outbids||[]))all.push({...item,walletLabel:wallet.label});}
   all.sort((a,b)=>Number(b.updatedAt||0)-Number(a.updatedAt||0));
-  renderWalletOutbids(all,unmatched,false);
+  const stillRefreshing=responses.some(({data})=>data.refreshing);
+  const refreshFailed=responses.some(({data})=>Boolean(data.refreshError));
+  renderWalletOutbids(all,unmatched,responses.every(({data})=>data.cached));
+  if(stillRefreshing)$('walletOutbidStatus').textContent+=' · updating live data…';
+  else if(refreshFailed)$('walletOutbidStatus').textContent+=' · refresh failed';
   try{localStorage.setItem(cacheKey,JSON.stringify({savedAt:Date.now(),items:all,unmatched}));}catch{}
-  walletOutbidLoaded=true;
+  walletOutbidLoaded=!stillRefreshing;
+  if(stillRefreshing)setTimeout(()=>{if(document.querySelector('[data-app-tab="wallets"].active'))loadWalletOutbids();},5000);
  }catch(error){
   if(shownCached){status.textContent='Showing saved bid status · refresh failed';}
   else{status.textContent='Outbid lookup unavailable';results.innerHTML='<div class="empty">'+escapeHtml(error.message)+'</div>';}
