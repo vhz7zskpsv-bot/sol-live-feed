@@ -5,10 +5,12 @@ const WebSocket = require('ws');
 
 const PROGRAMS = [
   { name: 'Tensor Marketplace', id: 'TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp' },
-  { name: 'Tensor AMM', id: 'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg' }
+  { name: 'Tensor AMM', id: 'TAMM6ub33ij1mbetoMyVBLeKY5iP41i4UPUJQGkhfsg' },
+  { name: 'Tensor Swap', id: 'TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN' }
 ];
 const TCOMP_NOOP = crypto.createHash('sha256').update('global:tcomp_noop').digest().subarray(0, 8);
 const TAMM_NOOP = crypto.createHash('sha256').update('global:tamm_noop').digest().subarray(0, 8);
+const TSWAP_BUY_SELL_EVENT = crypto.createHash('sha256').update('event:BuySellEvent').digest().subarray(0, 8);
 
 function decodeBase58(value) {
   const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -105,6 +107,23 @@ function decodeTensorTransaction(tx, signature) {
   if (!tx || tx.meta?.err) return [];
   const instructions = getTransactionInstructions(tx);
   const events = [];
+  // Tensor Swap emits BuySellEvent as Anchor Program data in transaction logs.
+  // The event belongs to TSWAP, not the TAMM program instruction data.
+  const swapEventLine = (tx.meta?.logMessages || []).find(line => line.startsWith('Program data: '));
+  if (swapEventLine) {
+    try {
+      const rawEvent = Buffer.from(swapEventLine.slice('Program data: '.length), 'base64');
+      if (rawEvent.length >= 40 && rawEvent.subarray(0, 8).equals(TSWAP_BUY_SELL_EVENT)) {
+        const currentPriceLamports = Number(rawEvent.readBigUInt64LE(8));
+        const mintDeltas = getMintDeltas(tx);
+        if (currentPriceLamports > 0 && mintDeltas.length === 1) {
+          events.push({ marketplace: 'Tensor Swap', mint: mintDeltas[0].mint,
+            price: currentPriceLamports / 1e9, priceCurrency: 'SOL',
+            quantity: Math.max(1, Math.abs(mintDeltas[0].delta)), signature });
+        }
+      }
+    } catch {}
+  }
   for (const ix of instructions) {
     if (ix.programId === PROGRAMS[0].id && typeof ix.data === 'string') {
       const event = decodeTcompEvent(ix.data);
