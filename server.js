@@ -2505,7 +2505,7 @@ async function scanMagicEdenProgramSignatures(label, programId) {
   if (state.scanComplete) return;
 
   const options = buildProgramSignatureRequest(state, PROGRAM_SIGNATURE_PAGE_SIZE);
-  const page = await tatumProgramRpc('getSignaturesForAddress', [programId, options]);
+  const page = await magicEdenProgramRpc('getSignaturesForAddress', [programId, options]);
   const rows = Array.isArray(page) ? page : [];
   magicEdenProgramMonitor.pagesFetched++;
   const merged = appendProgramSignaturePage(state, rows, programId, new Date().toISOString(), PROGRAM_SIGNATURE_PAGE_SIZE);
@@ -2542,7 +2542,7 @@ async function runMagicEdenProgramMonitor() {
         const queued = state.queue[queueIndex];
         if (!queued) break;
         try {
-          const transaction = await tatumProgramRpc('getTransaction', [
+          const transaction = await magicEdenProgramRpc('getTransaction', [
             queued.signature,
             { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }
           ]);
