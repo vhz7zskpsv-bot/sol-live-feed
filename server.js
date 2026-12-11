@@ -6,7 +6,7 @@ const revealWatcher = require('./reveal-watcher');
 const { fetchRecentActivityPages, getMagicEdenActivityScanPlan } = require('./magiceden-activity-pages');
 const { PROGRAMS: MAGIC_EDEN_PROGRAMS, inspectProgramTransaction, findMatchingMagicEdenSaleActivity, isRetryableRpcError } = require('./magiceden-program-monitor');
 const { createQuickNodeClient } = require('./quicknode-client');
-const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor, findNextEligibleProgramQueueIndex, getProgramQueueMetrics } = require('./magiceden-program-cursor');
+const { createProgramCursorState, bootstrapProgramCursor, buildProgramSignatureRequest, appendProgramSignaturePage, commitProgramCursor, findNewestEligibleProgramQueueIndex, getProgramQueueMetrics } = require('./magiceden-program-cursor');
 const { createPriorityRequestScheduler } = require('./magiceden-request-scheduler');
 const { recordCollectionCooldownSkip } = require('./magiceden-collection-cooldown');
 const { createTensorSalesObserver } = require('./tensor-sales-observer');
@@ -2610,7 +2610,7 @@ async function runMagicEdenProgramMonitor() {
       let processedThisCycle = 0;
       let failedThisCycle = 0;
       for (let count = 0; state.queue.length && count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
-        const queueIndex = findNextEligibleProgramQueueIndex(state.queue);
+        const queueIndex = findNewestEligibleProgramQueueIndex(state.queue);
         if (queueIndex < 0) break;
         const queued = state.queue[queueIndex];
         if (!queued) break;
