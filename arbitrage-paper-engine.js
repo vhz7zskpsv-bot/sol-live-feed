@@ -118,7 +118,9 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
   }
 
   function getListingsForMint(mint) {
-    return [...listings.values()].filter(item => item.mint === mint && item.priceSol > 0);
+    const now = Math.floor(Date.now() / 1000);
+    return [...listings.values()].filter(item => item.mint === mint && item.priceSol > 0 &&
+      (!item.expiry || item.expiry > now));
   }
 
   function maybePaperBuy(mint, receivedAtNs) {
@@ -207,7 +209,10 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
     listing.provider = providerName;
     listing.updatedAt = new Date().toISOString();
     const previous = listings.get(keyId);
+    // Reinsert updates at the end so the bounded cache evicts the least recently changed accounts.
+    listings.delete(keyId);
     listings.set(keyId, listing);
+    if (listings.size > 25000) listings.delete(listings.keys().next().value);
     status.activeListingsObserved = listings.size;
     addEvent(previous ? 'LISTING_UPDATED' : 'LISTING_OBSERVED', listing);
     maybePaperBuy(listing.mint, receivedAtNs);
