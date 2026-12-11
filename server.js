@@ -2487,32 +2487,42 @@ function waitForProgramScan(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function magicEdenProgramRpc(method, params) {
-  // QuickNode is primary; Alchemy is a secondary RPC lane for transient
-  // QuickNode failures (rate limits, 5xx, timeouts, and network errors).
-  // Both providers serve the same read-only Solana JSON-RPC request, so the
-  // durable signature queue/cursor remains provider-independent.
-  if (!QUICKNODE_RPC_URL && !ALCHEMY_SOLANA_RPC_URL) {
-    const error = new Error('Configure QUICKNODE_RPC_URL or ALCHEMY_SOLANA_RPC_URL to enable the Magic Eden monitor');
+async function magicEdenProgramRpc(method, params, programLabel) {
+  // Both providers actively process work in parallel: M2 is assigned to
+  // QuickNode and MMM to Alchemy. If the assigned provider has a retryable
+  // failure, the other configured provider takes over that request.
+  const preferredProvider = programLabel === 'MMM' ? 'alchemy' : 'quicknode';
+  const providers = preferredProvider === 'quicknode'
+    ? [
+        { name: 'QuickNode', configured: Boolean(QUICKNODE_RPC_URL), request: quicknodeRpc },
+        { name: 'Alchemy', configured: Boolean(ALCHEMY_SOLANA_RPC_URL), request: (rpcMethod, rpcParams) => alchemyClient.request(rpcMethod, rpcParams) }
+      ]
+    : [
+        { name: 'Alchemy', configured: Boolean(ALCHEMY_SOLANA_RPC_URL), request: (rpcMethod, rpcParams) => alchemyClient.request(rpcMethod, rpcParams) },
+        { name: 'QuickNode', configured: Boolean(QUICKNODE_RPC_URL), request: quicknodeRpc }
+      ];
+  const available = providers.filter(provider => provider.configured);
+  if (!available.length) {
+    const error = new Error('Configure QUICKNODE_RPC_URL and/or ALCHEMY_SOLANA_RPC_URL to enable the Magic Eden monitor');
     error.status = 503;
     throw error;
   }
-  if (QUICKNODE_RPC_URL) {
+
+  let lastError;
+  for (let index = 0; index < available.length; index++) {
+    const provider = available[index];
     try {
-      return await quicknodeRpc(method, params);
-    } catch (primaryError) {
-      if (!ALCHEMY_SOLANA_RPC_URL || !isRetryableRpcError(primaryError)) throw primaryError;
-      console.warn('QuickNode Magic Eden RPC failed; using Alchemy fallback', {
-        method, status: primaryError.status || 'network', message: primaryError.message
+      return await provider.request(method, params);
+    } catch (error) {
+      lastError = error;
+      const nextProvider = available[index + 1];
+      if (!nextProvider || !isRetryableRpcError(error)) throw error;
+      console.warn(provider.name + ' Magic Eden RPC failed; switching this request to ' + nextProvider.name, {
+        program: programLabel, method, status: error.status || 'network', message: error.message
       });
     }
   }
-  if (!ALCHEMY_SOLANA_RPC_URL) {
-    const error = new Error('QuickNode RPC is unavailable and Alchemy fallback is not configured');
-    error.status = 503;
-    throw error;
-  }
-  return alchemyClient.request(method, params);
+  throw lastError || new Error('All configured Solana RPC providers failed');
 }
 
 async function scanMagicEdenProgramSignatures(label, programId) {
@@ -2520,7 +2530,7 @@ async function scanMagicEdenProgramSignatures(label, programId) {
   if (!state.bootstrapped) {
     const latest = await magicEdenProgramRpc('getSignaturesForAddress', [
       programId, { limit: 1, commitment: 'confirmed' }
-    ]);
+    ], label);
     bootstrapProgramCursor(state, latest);
     saveMagicEdenProgramMonitorState();
     return;
@@ -2528,7 +2538,7 @@ async function scanMagicEdenProgramSignatures(label, programId) {
   if (state.scanComplete) return;
 
   const options = buildProgramSignatureRequest(state, PROGRAM_SIGNATURE_PAGE_SIZE);
-  const page = await magicEdenProgramRpc('getSignaturesForAddress', [programId, options]);
+  const page = await magicEdenProgramRpc('getSignaturesForAddress', [programId, options], label);
   const rows = Array.isArray(page) ? page : [];
   magicEdenProgramMonitor.pagesFetched++;
   const merged = appendProgramSignaturePage(state, rows, programId, new Date().toISOString(), PROGRAM_SIGNATURE_PAGE_SIZE);
@@ -2540,23 +2550,22 @@ async function runMagicEdenProgramMonitor() {
   if (magicEdenProgramMonitor.running || !magicEdenProgramMonitor.enabled) return;
   loadMagicEdenProgramMonitorState();
   magicEdenProgramMonitor.running = true;
+  const programEntries = Object.entries(MAGIC_EDEN_PROGRAMS);
   try {
-    for (const [label, programId] of Object.entries(MAGIC_EDEN_PROGRAMS)) {
+    // Signature discovery for M2/QuickNode and MMM/Alchemy runs concurrently.
+    await Promise.all(programEntries.map(async ([label, programId]) => {
       try {
         await scanMagicEdenProgramSignatures(label, programId);
       } catch (error) {
         magicEdenProgramMonitor.lastError = label + ' signatures: ' + error.message;
-        console.warn('QuickNode Magic Eden program signature scan failed:', label, error.status || 'network', error.message);
+        console.warn('Magic Eden program signature scan failed:', label, error.status || 'network', error.message);
       }
-      await waitForProgramScan(450);
-    }
+    }));
 
-    for (const label of Object.keys(MAGIC_EDEN_PROGRAMS)) {
+    // Drain both independent program queues concurrently. Each queue remains
+    // serial internally, preserving its retry/backoff and cursor semantics.
+    await Promise.all(programEntries.map(async ([label]) => {
       const state = magicEdenProgramMonitor.programs[label];
-      // Process each discovered page while older signature pages are still being
-      // paginated. Waiting for scanComplete before draining the queue caused a
-      // growing backlog during active periods. Cursor commit remains gated on
-      // scanComplete + an empty queue, so no signatures are skipped.
       let processedThisCycle = 0;
       let failedThisCycle = 0;
       for (let count = 0; state.queue.length && count < PROGRAM_TXS_PER_PROGRAM_PER_CYCLE; count++) {
@@ -2568,7 +2577,7 @@ async function runMagicEdenProgramMonitor() {
           const transaction = await magicEdenProgramRpc('getTransaction', [
             queued.signature,
             { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }
-          ]);
+          ], label);
           if (!transaction) {
             const unavailable = new Error('Solana RPC has not indexed this transaction yet');
             unavailable.status = 503;
@@ -2594,7 +2603,7 @@ async function runMagicEdenProgramMonitor() {
           magicEdenProgramMonitor.requeuedTransactions++;
           failedThisCycle++;
           magicEdenProgramMonitor.lastError = label + ' transaction: ' + error.message;
-          console.warn('QuickNode Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry; other eligible signatures will continue)');
+          console.warn('Magic Eden program transaction lookup failed:', label, error.status || 'network', error.message, '(retained for retry; other eligible signatures will continue)');
         }
         if (magicEdenProgramMonitor.recent.length > 100) magicEdenProgramMonitor.recent.length = 100;
         saveMagicEdenProgramMonitorState();
@@ -2602,12 +2611,18 @@ async function runMagicEdenProgramMonitor() {
       }
       const queueMetrics = getProgramQueueMetrics(state.queue);
       console.info('Magic Eden program queue cycle:', {
-        program: label, queueDepth: queueMetrics.depth, eligibleQueued: queueMetrics.eligible,
-        delayedQueued: queueMetrics.delayed, oldestQueueAgeMs: queueMetrics.oldestAgeMs,
-        processedThisCycle, failedThisCycle
+        program: label,
+        assignedProvider: label === 'MMM' ? 'Alchemy' : 'QuickNode',
+        queueDepth: queueMetrics.depth,
+        eligibleQueued: queueMetrics.eligible,
+        delayedQueued: queueMetrics.delayed,
+        oldestQueueAgeMs: queueMetrics.oldestAgeMs,
+        processedThisCycle,
+        failedThisCycle
       });
       if (commitProgramCursor(state)) saveMagicEdenProgramMonitorState();
-    }
+    }));
+
     magicEdenProgramMonitor.lastScanAt = new Date().toISOString();
     saveMagicEdenProgramMonitorState();
   } finally {
@@ -2621,7 +2636,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
   res.json({
     success: true,
     enabled: magicEdenProgramMonitor.enabled,
-    provider: 'QuickNode primary; Alchemy fallback',
+    provider: 'QuickNode + Alchemy active in parallel (M2 → QuickNode; MMM → Alchemy; cross-fallback enabled)',
     providersConfigured: { quicknode: Boolean(QUICKNODE_RPC_URL), alchemy: Boolean(ALCHEMY_SOLANA_RPC_URL) },
     providerStats: { quicknode: quicknodeClient.getStats(), alchemy: alchemyClient.getStats() },
     mode: 'read-only on-chain discovery; only exact Magic Eden token-activity matches are added to the Magic Eden sales feed',
@@ -2657,10 +2672,10 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   if (magicEdenProgramMonitor.enabled) {
-    console.log('Magic Eden M2/MMM monitor enabled (QuickNode primary; Alchemy fallback; exact Magic Eden token-activity match required).');
+    console.log('Magic Eden M2/MMM monitor enabled in parallel (M2 → QuickNode; MMM → Alchemy; cross-fallback; exact Magic Eden token-activity match required).');
     setTimeout(runMagicEdenProgramMonitor, 8000).unref?.();
   } else {
-    console.log('QuickNode M2/MMM diagnostic monitor disabled: QUICKNODE_RPC_URL missing.');
+    console.log('Magic Eden M2/MMM diagnostic monitor disabled: both QUICKNODE_RPC_URL and ALCHEMY_SOLANA_RPC_URL are missing.');
   }
   console.log('Sales feed: Magic Eden collection activity plus M2/MMM on-chain sales only after exact token-activity signature match.');
   console.log('Mint discovery: Solana public RPC. Asset metadata hydration: existing QuickNode Metaplex DAS endpoint.');
