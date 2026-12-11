@@ -1,7 +1,6 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const WebSocket = require('ws');
 
 const PROGRAMS = {
   MAGIC_EDEN_M2: 'M2mx93ekt1fmXSVkTrUL9xVFHkmME8HTUi5Cyc5aF7K',
@@ -94,6 +93,7 @@ function parseTcompListing(buffer) {
 }
 
 function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEvents = 100 } = {}) {
+  const WebSocket = require('ws');
   const sockets = new Map();
   const subscriptions = new Map();
   const listings = new Map();
