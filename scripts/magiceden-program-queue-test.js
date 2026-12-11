@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {
   createProgramCursorState, appendProgramSignaturePage, commitProgramCursor,
-  findNextEligibleProgramQueueIndex, getProgramQueueMetrics
+  findNextEligibleProgramQueueIndex, findNewestEligibleProgramQueueIndex, getProgramQueueMetrics
 } = require('../magiceden-program-cursor');
 
 const now = Date.now();
@@ -14,6 +14,12 @@ const queue = [
 ];
 
 assert.equal(findNextEligibleProgramQueueIndex(queue, now), 1, 'a delayed oldest signature must not block the next eligible signature');
+assert.equal(findNewestEligibleProgramQueueIndex(queue, now), 3, 'newest eligible signatures are processed before historical backlog');
+const recentFirstQueue = queue.slice();
+const recentFirstIndex = findNewestEligibleProgramQueueIndex(recentFirstQueue, now);
+recentFirstQueue.splice(recentFirstIndex, 1);
+assert.equal(recentFirstQueue[recentFirstQueue.length - 1].signature.startsWith('delayed-later'), true,
+  'processing recent work leaves delayed historical signatures queued');
 const firstIndex = findNextEligibleProgramQueueIndex(queue, now);
 queue.splice(firstIndex, 1);
 assert.equal(findNextEligibleProgramQueueIndex(queue, now), 2, 'processing continues past all delayed signatures');
