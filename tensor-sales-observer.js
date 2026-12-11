@@ -140,6 +140,8 @@ function websocketUrl(url) {
 function createTensorSalesObserver({ providers = [], rpc, enrichMint, maxSales = 500 } = {}) {
   const sales = [];
   const seen = new Set();
+  const checkedSignatures = new Set();
+  const inFlight = new Set();
   const queued = new Set();
   const queue = [];
   const sockets = new Map();
@@ -182,23 +184,26 @@ function createTensorSalesObserver({ providers = [], rpc, enrichMint, maxSales =
         encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 1
       }]);
       status.transactionsChecked++;
-      if (!tx) return;
+      if (!tx) return false;
       for (const event of decodeTensorTransaction(tx, signature)) addSale(event, tx);
+      return true;
     } catch (error) {
       status.lastError = 'Tensor transaction lookup: ' + error.message;
+      return false;
     }
   }
   function pump() {
     while (!stopped && active < concurrency && queue.length) {
       const signature = queue.shift();
       queued.delete(signature);
-      if (seen.has(signature)) continue;
+      if (checkedSignatures.has(signature) || inFlight.has(signature)) continue;
       active++;
-      processSignature(signature).finally(() => { active--; pump(); });
+      inFlight.add(signature);
+      processSignature(signature).then(ok => { if (ok) checkedSignatures.add(signature); }).finally(() => { inFlight.delete(signature); active--; pump(); });
     }
   }
   function enqueue(signature) {
-    if (!signature || seen.has(signature) || queued.has(signature)) return;
+    if (!signature || checkedSignatures.has(signature) || inFlight.has(signature) || queued.has(signature)) return;
     if (queue.length >= 2000) { status.droppedQueueItems++; return; }
     queued.add(signature); queue.push(signature); pump();
   }
@@ -257,7 +262,7 @@ function createTensorSalesObserver({ providers = [], rpc, enrichMint, maxSales =
   function getStatus() {
     return { ...status, connectedProviders: [...status.connectedProviders],
       subscriptions: { ...status.subscriptions }, queuedSignatures: queue.length,
-      activeLookups: active, salesRetained: sales.length, programs: PROGRAMS };
+      activeLookups: active, salesRetained: sales.length, checkedSignatures: checkedSignatures.size, programs: PROGRAMS };
   }
   return { start, stop, getSales, getStatus, decodeTensorTransaction };
 }
