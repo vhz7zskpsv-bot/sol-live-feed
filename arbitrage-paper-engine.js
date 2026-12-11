@@ -123,24 +123,37 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
       (!item.expiry || item.expiry > now));
   }
 
-  function maybePaperBuy(mint, receivedAtNs) {
+  function maybePaperBuy(mint, receivedAtNs, receivedAtIso) {
     if (tradedMints.has(mint)) return;
     const rows = getListingsForMint(mint);
     const me = rows.filter(x => x.venue === 'Magic Eden');
     const tensor = rows.filter(x => x.venue === 'Tensor');
     if (!me.length || !tensor.length) return;
-    const cheapest = [...rows].sort((a, b) => a.priceSol - b.priceSol)[0];
-    const expensive = [...rows].sort((a, b) => b.priceSol - a.priceSol)[0];
-    if (!cheapest || !expensive || cheapest.venue === expensive.venue || cheapest.accountId === expensive.accountId) return;
+
+    // Evaluate both directions across venues; same-venue listings cannot form an arbitrage pair.
+    const pairs = [];
+    for (const a of me) for (const b of tensor) {
+      if (a.priceSol < b.priceSol) pairs.push({ buy: a, sell: b });
+      else if (b.priceSol < a.priceSol) pairs.push({ buy: b, sell: a });
+    }
+    const ranked = pairs.map(pair => {
+      const estimatedBuyCost = pair.buy.priceSol * 1.02;
+      const estimatedSellReturn = pair.sell.priceSol * 0.98;
+      return { ...pair, estimatedBuyCost, estimatedSellReturn,
+        estimatedNet: estimatedSellReturn - estimatedBuyCost,
+        grossSpreadPct: ((pair.sell.priceSol - pair.buy.priceSol) / pair.buy.priceSol) * 100 };
+    }).filter(pair => pair.estimatedNet > 0).sort((a, b) => b.estimatedNet - a.estimatedNet);
+    const best = ranked[0];
+    if (!best) return;
+    const cheapest = best.buy;
+    const expensive = best.sell;
+    const estimatedBuyCost = best.estimatedBuyCost;
+    const estimatedSellReturn = best.estimatedSellReturn;
+    const estimatedNet = best.estimatedNet;
+    const grossSpreadPct = best.grossSpreadPct;
 
     // Conservative placeholder: 2% buy-side + 2% sell-side marketplace fees.
     // Creator royalties and collection-specific fee differences are not included.
-    const estimatedBuyCost = cheapest.priceSol * 1.02;
-    const estimatedSellReturn = expensive.priceSol * 0.98;
-    const estimatedNet = estimatedSellReturn - estimatedBuyCost;
-    const grossSpreadPct = ((expensive.priceSol - cheapest.priceSol) / cheapest.priceSol) * 100;
-    if (!(estimatedNet > 0)) return;
-
     const latencyMs = Number(process.hrtime.bigint() - receivedAtNs) / 1e6;
     latencySamples.push(latencyMs);
     if (latencySamples.length > 100) latencySamples.shift();
@@ -157,7 +170,7 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
       grossSpreadPct, estimatedBuyCostSol: estimatedBuyCost,
       estimatedSellReturnSol: estimatedSellReturn, estimatedNetProfitSol: estimatedNet,
       feeAssumption: '2% buy + 2% sell; royalties excluded',
-      latencyMs, observedAt: new Date(Number(receivedAtNs / 1000000n)).toISOString(),
+      latencyMs, observedAt: receivedAtIso,
       paperExecutedAt: new Date().toISOString(),
       buyUrl: cheapest.venue === 'Magic Eden' ? 'https://magiceden.io/item-details/' + mint : 'https://www.tensor.trade/item/' + mint,
       sellUrl: expensive.venue === 'Magic Eden' ? 'https://magiceden.io/item-details/' + mint : 'https://www.tensor.trade/item/' + mint
@@ -169,6 +182,7 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
 
   function handleAccount(providerName, venue, accountId, account) {
     const receivedAtNs = process.hrtime.bigint();
+    const receivedAtIso = new Date().toISOString();
     status.eventsReceived++;
     status.lastEventAt = new Date().toISOString();
     const keyId = venue + ':' + accountId;
@@ -215,7 +229,7 @@ function createArbitragePaperEngine({ providers = [], maxPositions = 250, maxEve
     if (listings.size > 25000) listings.delete(listings.keys().next().value);
     status.activeListingsObserved = listings.size;
     addEvent(previous ? 'LISTING_UPDATED' : 'LISTING_OBSERVED', listing);
-    maybePaperBuy(listing.mint, receivedAtNs);
+    maybePaperBuy(listing.mint, receivedAtNs, receivedAtIso);
   }
 
   function connect(provider) {
