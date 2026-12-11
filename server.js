@@ -54,10 +54,8 @@ const tensorSalesObserver = createTensorSalesObserver({
   }
 });
 const arbitragePaperEngine = createArbitragePaperEngine({
-  providers: [
-    { name: 'Alchemy', url: ALCHEMY_SOLANA_RPC_URL },
-    { name: 'QuickNode', url: QUICKNODE_RPC_URL }
-  ]
+  // QuickNode is the verified WebSocket provider for this project.
+  providers: [{ name: 'QuickNode', url: QUICKNODE_RPC_URL }]
 });
 
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
