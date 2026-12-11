@@ -20,7 +20,9 @@ const BITQUERY_CLIENT_SECRET = process.env.BITQUERY_CLIENT_SECRET;
 const BITQUERY_TOKEN_URL = 'https://oauth2.bitquery.io/oauth2/token';
 const BITQUERY_GRAPHQL_URL = 'https://streaming.bitquery.io/graphql';
 const QUICKNODE_RPC_URL = process.env.QUICKNODE_RPC_URL;
+const ALCHEMY_SOLANA_RPC_URL = process.env.ALCHEMY_SOLANA_RPC_URL || (process.env.ALCHEMY_API_KEY ? 'https://solana-mainnet.g.alchemy.com/v2/' + process.env.ALCHEMY_API_KEY : null);
 const quicknodeClient = createQuickNodeClient({ url: QUICKNODE_RPC_URL, minIntervalMs: 550 });
+const alchemyClient = createQuickNodeClient({ url: ALCHEMY_SOLANA_RPC_URL, minIntervalMs: 500 });
 const MAGIC_EDEN_API_BASE = 'https://api-mainnet.magiceden.dev/v2';
 const magicEdenScheduler = createPriorityRequestScheduler({ minIntervalMs: 1000, maxIntervalMs: 5000 });
 // One shared paced lane: hot activity scans outrank directory backfill. A 429
@@ -2425,7 +2427,7 @@ const PROGRAM_SCAN_INTERVAL_MS = 30000;
 const PROGRAM_SIGNATURE_PAGE_SIZE = 100;
 const PROGRAM_TXS_PER_PROGRAM_PER_CYCLE = 20;
 const magicEdenProgramMonitor = {
-  enabled: Boolean(QUICKNODE_RPC_URL), running: false, lastScanAt: null, lastError: null,
+  enabled: Boolean(QUICKNODE_RPC_URL || ALCHEMY_SOLANA_RPC_URL), running: false, lastScanAt: null, lastError: null,
   scannedSignatures: 0, fetchedTransactions: 0, failedTransactions: 0, droppedQueueItems: 0,
   requeuedTransactions: 0, promotedSales: 0, enrichmentErrors: 0, pagesFetched: 0,
   stateLoaded: false, stateSaveErrors: 0,
@@ -2486,10 +2488,31 @@ function waitForProgramScan(ms) {
 }
 
 async function magicEdenProgramRpc(method, params) {
-  // Use the already-configured QuickNode RPC for M2/MMM discovery and
-  // transaction hydration. Tatum's account currently returns HTTP 402, which
-  // leaves the signature queue empty and prevents fresh on-chain enrichment.
-  return quicknodeRpc(method, params);
+  // QuickNode is primary; Alchemy is a secondary RPC lane for transient
+  // QuickNode failures (rate limits, 5xx, timeouts, and network errors).
+  // Both providers serve the same read-only Solana JSON-RPC request, so the
+  // durable signature queue/cursor remains provider-independent.
+  if (!QUICKNODE_RPC_URL && !ALCHEMY_SOLANA_RPC_URL) {
+    const error = new Error('Configure QUICKNODE_RPC_URL or ALCHEMY_SOLANA_RPC_URL to enable the Magic Eden monitor');
+    error.status = 503;
+    throw error;
+  }
+  if (QUICKNODE_RPC_URL) {
+    try {
+      return await quicknodeRpc(method, params);
+    } catch (primaryError) {
+      if (!ALCHEMY_SOLANA_RPC_URL || !isRetryableRpcError(primaryError)) throw primaryError;
+      console.warn('QuickNode Magic Eden RPC failed; using Alchemy fallback', {
+        method, status: primaryError.status || 'network', message: primaryError.message
+      });
+    }
+  }
+  if (!ALCHEMY_SOLANA_RPC_URL) {
+    const error = new Error('QuickNode RPC is unavailable and Alchemy fallback is not configured');
+    error.status = 503;
+    throw error;
+  }
+  return alchemyClient.request(method, params);
 }
 
 async function scanMagicEdenProgramSignatures(label, programId) {
@@ -2598,7 +2621,9 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
   res.json({
     success: true,
     enabled: magicEdenProgramMonitor.enabled,
-    provider: 'QuickNode Solana RPC',
+    provider: 'QuickNode primary; Alchemy fallback',
+    providersConfigured: { quicknode: Boolean(QUICKNODE_RPC_URL), alchemy: Boolean(ALCHEMY_SOLANA_RPC_URL) },
+    providerStats: { quicknode: quicknodeClient.getStats(), alchemy: alchemyClient.getStats() },
     mode: 'read-only on-chain discovery; only exact Magic Eden token-activity matches are added to the Magic Eden sales feed',
     programs: MAGIC_EDEN_PROGRAMS,
     intervalMs: PROGRAM_SCAN_INTERVAL_MS,
@@ -2632,7 +2657,7 @@ app.get('/api/market/magiceden-program-monitor', (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`NFT Aggregator server running on 0.0.0.0:${PORT}`);
   if (magicEdenProgramMonitor.enabled) {
-    console.log('QuickNode M2/MMM monitor enabled (feed promotion requires exact Magic Eden token-activity match).');
+    console.log('Magic Eden M2/MMM monitor enabled (QuickNode primary; Alchemy fallback; exact Magic Eden token-activity match required).');
     setTimeout(runMagicEdenProgramMonitor, 8000).unref?.();
   } else {
     console.log('QuickNode M2/MMM diagnostic monitor disabled: QUICKNODE_RPC_URL missing.');
