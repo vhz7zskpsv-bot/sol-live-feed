@@ -1148,7 +1148,9 @@ async function getAllMagicEdenCollections() {
       }
     }
     magicEdenScanner.knownDirectorySymbols = new Set(result.collections.map(collection => String(collection.symbol || '').toLowerCase()).filter(Boolean));
-    if (newlyDiscovered.length) saveMagicEdenScannerState();
+    // Persist the initial directory baseline even when no new symbols were found.
+    // Without this, a restart repeatedly forgets its baseline and cannot detect launches.
+    saveMagicEdenScannerState();
     if (newlyDiscovered.length) {
       console.log('Magic Eden directory refresh discovered', newlyDiscovered.length,
         'new collections; queued', magicEdenScanner.priorityCollections.length, 'for priority scanning');
